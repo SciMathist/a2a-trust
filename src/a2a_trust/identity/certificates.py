@@ -47,6 +47,7 @@ class RejectReason(Enum):
     UNTRUSTED_CHAIN = "untrusted_chain"
     STATUS_UNAVAILABLE = "status_unavailable"
     STATUS_NOT_ACTIVE = "status_not_active"
+    NOT_ATTESTED = "not_attested"
 
 
 class CertificateRejectedError(Exception):
