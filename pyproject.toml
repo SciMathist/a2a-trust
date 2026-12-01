@@ -29,7 +29,7 @@ packages = ["src/a2a_trust", "src/mock_ans"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["poc"]
+pythonpath = ["poc", "tests"]
 addopts = ["--strict-markers", "--import-mode=importlib"]
 
 [tool.ruff]
