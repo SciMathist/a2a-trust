@@ -14,8 +14,12 @@ poc = [
     "litellm>=1.109.1,<2",
     "python-dotenv>=1.2.4,<2",
 ]
+mock-ans = [
+    "starlette>=1.10.0,<2",
+    "uvicorn>=0.55.0,<0.56",
+]
 dev = [
-    "a2a-trust[poc]",
+    "a2a-trust[poc,mock-ans]",
     "pytest>=9.2.0,<10",
     "ruff>=0.17.6,<0.18",
 ]

@@ -43,6 +43,12 @@ dev = [
     { name = "pytest" },
     { name = "python-dotenv" },
     { name = "ruff" },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
+mock-ans = [
+    { name = "starlette" },
+    { name = "uvicorn" },
 ]
 poc = [
     { name = "google-adk", extra = ["a2a"] },
@@ -52,7 +58,7 @@ poc = [
 
 [package.metadata]
 requires-dist = [
-    { name = "a2a-trust", extras = ["poc"], marker = "extra == 'dev'" },
+    { name = "a2a-trust", extras = ["poc", "mock-ans"], marker = "extra == 'dev'" },
     { name = "cryptography", specifier = ">=50.0.2,<51" },
     { name = "google-adk", extras = ["a2a"], marker = "extra == 'poc'", specifier = ">=2.14.1,<3" },
     { name = "httpx", specifier = ">=0.28.1,<0.29" },
@@ -60,8 +66,10 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0,<10" },
     { name = "python-dotenv", marker = "extra == 'poc'", specifier = ">=1.2.4,<2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17.6,<0.18" },
+    { name = "starlette", marker = "extra == 'mock-ans'", specifier = ">=1.10.0,<2" },
+    { name = "uvicorn", marker = "extra == 'mock-ans'", specifier = ">=0.55.0,<0.56" },
 ]
-provides-extras = ["poc", "dev"]
+provides-extras = ["poc", "mock-ans", "dev"]
 
 [[package]]
 name = "aiohappyeyeballs"
