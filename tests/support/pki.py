@@ -53,12 +53,38 @@ def make_root(secret: int = 1, name: str = "A2A Trust Test Root") -> TestCA:
     return TestCA(key, cert)
 
 
+def make_intermediate(root: TestCA, secret: int = 2) -> TestCA:
+    """Create an intermediate CA signed by ``root`` that may sign only leaf certificates."""
+    key = make_key(secret)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Test Intermediate {secret}")])
+    root_ski = root.cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(root.cert.subject)
+        .public_key(key.public_key())
+        .serial_number(secret)
+        .not_valid_before(NOW - timedelta(days=90))
+        .not_valid_after(NOW + timedelta(days=90))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(_key_usage(cert_sign=True), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(root_ski),
+            critical=False,
+        )
+        .sign(root.key, hashes.SHA256(), ecdsa_deterministic=True)
+    )
+    return TestCA(key, cert)
+
+
 def issue_identity(
     ca: TestCA,
     leaf_key: ec.EllipticCurvePrivateKey,
     *,
     uris: Sequence[str] = (ANS_NAME,),
     dns_names: Sequence[str] = (AGENT_HOST,),
+    extra_names: Sequence[x509.GeneralName] = (),
     common_name: object = _NOT_SET,
     digital_signature: bool = True,
     ekus: Sequence[x509.ObjectIdentifier] | None = (ExtendedKeyUsageOID.CLIENT_AUTH,),
@@ -73,6 +99,7 @@ def issue_identity(
         leaf_key: The agent's identity key.
         uris: URI SANs. The default is the one ANSName.
         dns_names: DNS SANs. The default is the one agent host.
+        extra_names: Further SAN entries of any type.
         common_name: Subject CN. The default is the agent host; ``None`` omits it.
         digital_signature: Whether KU ``digitalSignature`` is set.
         ekus: EKU purposes; ``None`` omits the extension.
@@ -86,6 +113,7 @@ def issue_identity(
         attributes.append(x509.NameAttribute(NameOID.COMMON_NAME, str(cn)))
     names: list[x509.GeneralName] = [x509.UniformResourceIdentifier(u) for u in uris]
     names += [x509.DNSName(d) for d in dns_names]
+    names += extra_names
     ca_ski = ca.cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
     builder = (
         x509.CertificateBuilder()
