@@ -24,9 +24,10 @@ import contextvars
 import json
 import logging
 import os
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -52,7 +53,8 @@ _ack_first: contextvars.ContextVar[bool] = contextvars.ContextVar(
 @contextlib.contextmanager
 def ack_first() -> Iterator[None]:
     """Outbound messages sent inside this block ask the peer to ack before
-    its agent sees the payload. Use it for high-stakes requests."""
+    its agent sees the payload. Use it for high-stakes requests.
+    """
     token = _ack_first.set(True)
     try:
         yield
@@ -62,7 +64,8 @@ def ack_first() -> Iterator[None]:
 
 def default_conv(body: bytes) -> str:
     """One conversation per peer pair, so a receipt can ride on any later
-    request to that peer. Pass your own `conv_of` to split by A2A context."""
+    request to that peer. Pass your own `conv_of` to split by A2A context.
+    """
     return "default"
 
 
@@ -72,7 +75,8 @@ class LedgerTransportError(httpx.TransportError):
 
 class LedgerRuntime:
     """One agent's ledger identity, built lazily on first use so importing an
-    app never touches the disk."""
+    app never touches the disk.
+    """
 
     def __init__(
         self,
@@ -122,7 +126,7 @@ class LedgerRuntime:
             "ack_path": ACK_PATH,
         }
 
-    def wrap(self, app: Any, *, require_envelope: bool | None = None) -> "LedgerMiddleware":
+    def wrap(self, app: Any, *, require_envelope: bool | None = None) -> LedgerMiddleware:
         return LedgerMiddleware(app, self, require_envelope=require_envelope)
 
     def transport(
@@ -130,7 +134,7 @@ class LedgerRuntime:
         inner: httpx.AsyncBaseTransport | None = None,
         *,
         conv_of: ConvOf = default_conv,
-    ) -> "LedgerTransport":
+    ) -> LedgerTransport:
         return LedgerTransport(self, inner, conv_of=conv_of)
 
     def http_client(self, *, timeout: float = 600.0, **kwargs: Any) -> httpx.AsyncClient:

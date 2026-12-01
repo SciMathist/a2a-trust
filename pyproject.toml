@@ -44,3 +44,7 @@ convention = "google"
 
 [tool.ruff.lint.isort]
 known-first-party = ["a2a_trust", "mock_ans", "agent", "invoice_specialist"]
+
+[tool.ruff.lint.per-file-ignores]
+# Temporary: the ledger draft is rewritten in TODO Phase 3, which removes this entry.
+"src/a2a_trust/ledger/*" = ["D1", "D205", "E501"]

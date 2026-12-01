@@ -45,7 +45,7 @@ class LedgerSettings:
     ack_deadline: float = 120.0  # no ack by then -> TIMEOUT entry
 
     @classmethod
-    def from_env(cls) -> "LedgerSettings":
+    def from_env(cls) -> LedgerSettings:
         d = cls()
         return cls(
             n_seal=int(os.getenv("A2A_LEDGER_N_SEAL", d.n_seal)),
@@ -86,11 +86,11 @@ class Signer:
         )
 
     @classmethod
-    def generate(cls) -> "Signer":
+    def generate(cls) -> Signer:
         return cls(Ed25519PrivateKey.generate())
 
     @classmethod
-    def load_or_create(cls, path: Path) -> "Signer":
+    def load_or_create(cls, path: Path) -> Signer:
         if path.exists():
             return cls(Ed25519PrivateKey.from_private_bytes(path.read_bytes()))
         path.parent.mkdir(parents=True, exist_ok=True)

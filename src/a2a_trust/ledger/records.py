@@ -37,14 +37,15 @@ class Pin:
         return {"block": self.block, "head": self.head}
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Pin":
+    def from_dict(cls, d: dict[str, Any]) -> Pin:
         return cls(block=d["block"], head=d["head"])
 
 
 @dataclass(frozen=True)
 class Ack:
     """Receipt: every message from the peer in this conversation up to and
-    including `seq` was received; `env_hash` names the envelope at `seq`."""
+    including `seq` was received; `env_hash` names the envelope at `seq`.
+    """
 
     seq: int
     env_hash: str
@@ -53,7 +54,7 @@ class Ack:
         return {"seq": self.seq, "env_hash": self.env_hash}
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Ack":
+    def from_dict(cls, d: dict[str, Any]) -> Ack:
         return cls(seq=int(d["seq"]), env_hash=d["env_hash"])
 
 
@@ -91,7 +92,7 @@ class Envelope:
             "reply_to": self.reply_to,
         }
 
-    def signed(self, signer: Signer) -> "Envelope":
+    def signed(self, signer: Signer) -> Envelope:
         sig = signer.sign(TAG_ENVELOPE, canonical(self.body()))
         return Envelope(**{**self._fields(), "sig": sig})
 
@@ -108,7 +109,7 @@ class Envelope:
         return {**self.body(), "sig": self.sig}
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Envelope":
+    def from_dict(cls, d: dict[str, Any]) -> Envelope:
         return cls(
             v=int(d.get("v", PROTOCOL_VERSION)),
             sender=d["sender"],
@@ -131,7 +132,7 @@ class Envelope:
         return base64.urlsafe_b64encode(canonical(self.to_dict())).decode("ascii")
 
     @classmethod
-    def decode(cls, value: str) -> "Envelope":
+    def decode(cls, value: str) -> Envelope:
         padded = value + "=" * (-len(value) % 4)
         return cls.from_dict(json.loads(base64.urlsafe_b64decode(padded)))
 
@@ -170,7 +171,7 @@ class Entry:
             "detail": self.detail,
         }
 
-    def with_head(self) -> "Entry":
+    def with_head(self) -> Entry:
         return Entry(**{**self.body(), "head": compute_head(self.prev, self.body())})
 
     def head_valid(self) -> bool:
@@ -180,7 +181,7 @@ class Entry:
         return {"t": "entry", **self.body(), "head": self.head}
 
     @classmethod
-    def from_record(cls, r: dict[str, Any]) -> "Entry":
+    def from_record(cls, r: dict[str, Any]) -> Entry:
         return cls(**{k: r.get(k) for k in cls.__dataclass_fields__ if k in r})
 
     def get_envelope(self) -> Envelope | None:
@@ -209,7 +210,7 @@ class Block:
             "signer_key": self.signer_key,
         }
 
-    def signed(self, signer: Signer) -> "Block":
+    def signed(self, signer: Signer) -> Block:
         return Block(**{**self.body(), "sig": signer.sign(TAG_BLOCK, canonical(self.body()))})
 
     def signature_valid(self, public_hex: str | None = None) -> bool:
@@ -224,7 +225,7 @@ class Block:
         return {"t": "block", **self.body(), "sig": self.sig, "hash": self.hash()}
 
     @classmethod
-    def from_record(cls, r: dict[str, Any]) -> "Block":
+    def from_record(cls, r: dict[str, Any]) -> Block:
         return cls(
             height=int(r["height"]),
             prev_block=r["prev_block"],

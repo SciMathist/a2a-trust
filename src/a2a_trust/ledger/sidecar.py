@@ -17,8 +17,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable
 
 from .ledger import Ledger
 from .records import Ack, Envelope, EnvelopeKind
@@ -33,7 +33,8 @@ TimeoutPolicy = Callable[[str, str, int, str], "Awaitable[None] | None"]
 
 class LedgerRejected(Exception):
     """An incoming envelope failed validation. Nothing was logged and the
-    payload must not reach the agent."""
+    payload must not reach the agent.
+    """
 
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
