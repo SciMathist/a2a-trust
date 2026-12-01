@@ -149,3 +149,22 @@ def _key_usage(*, digital_signature: bool = False, cert_sign: bool = False) -> x
         encipher_only=False,
         decipher_only=False,
     )
+
+
+def make_csr(
+    key: ec.EllipticCurvePrivateKey,
+    *,
+    uris: Sequence[str] = (ANS_NAME,),
+    dns_names: Sequence[str] = (AGENT_HOST,),
+    common_name: str | None = AGENT_HOST,
+) -> x509.CertificateSigningRequest:
+    """Build an identity CSR; keyword arguments break one ANS-2 rule each."""
+    attributes = (
+        [] if common_name is None else [x509.NameAttribute(NameOID.COMMON_NAME, common_name)]
+    )
+    builder = x509.CertificateSigningRequestBuilder().subject_name(x509.Name(attributes))
+    names: list[x509.GeneralName] = [x509.UniformResourceIdentifier(u) for u in uris]
+    names += [x509.DNSName(d) for d in dns_names]
+    if names:
+        builder = builder.add_extension(x509.SubjectAlternativeName(names), critical=False)
+    return builder.sign(key, hashes.SHA256(), ecdsa_deterministic=True)
