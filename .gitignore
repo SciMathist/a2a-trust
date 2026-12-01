@@ -1,7 +1,22 @@
+# Secrets and local agent state
 /poc/agent/.env
 /poc/agent/.adk/
+
+# Generated framework state: ledgers, PKI material, sidecar state
+.ledger/
+.pki/
+.sidecar/
+
+# Python and tooling
 .venv
 __pycache__/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Local-only documents
 A2A Audit Ledger.md
-TODO.md
 A2A Audit Ledger.html
+TODO.md
