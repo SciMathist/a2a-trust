@@ -45,6 +45,8 @@ class RejectReason(Enum):
     SUBJECT_ALT_NAME = "subject_alt_name"
     COMMON_NAME = "common_name"
     UNTRUSTED_CHAIN = "untrusted_chain"
+    STATUS_UNAVAILABLE = "status_unavailable"
+    STATUS_NOT_ACTIVE = "status_not_active"
 
 
 class CertificateRejectedError(Exception):
