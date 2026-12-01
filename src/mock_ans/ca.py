@@ -152,7 +152,7 @@ class MockCA:
         Raises:
             CsrRejectedError: If the CSR breaks an ANS-2 rule.
         """
-        public_key = _check_csr(csr, ans_name)
+        public_key = check_identity_csr(csr, ans_name)
         now = self._clock()
         not_after = min(now + self._validity, self._root.not_valid_after_utc)
         host = ans_name.agent_host
@@ -178,8 +178,14 @@ class MockCA:
         )
 
 
-def _check_csr(csr: x509.CertificateSigningRequest, ans_name: ANSName) -> ec.EllipticCurvePublicKey:
-    """Check the CSR's signature, key, SANs and CN; return its P-256 public key."""
+def check_identity_csr(
+    csr: x509.CertificateSigningRequest, ans_name: ANSName
+) -> ec.EllipticCurvePublicKey:
+    """Check a CSR against the ANS-2 rules for ``ans_name``; return its P-256 public key.
+
+    Raises:
+        CsrRejectedError: If the CSR breaks a rule.
+    """
     if not csr.is_signature_valid:
         raise CsrRejectedError(CsrRejectReason.BAD_SIGNATURE)
     key = csr.public_key()
