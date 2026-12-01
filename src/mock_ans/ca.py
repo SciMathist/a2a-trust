@@ -5,7 +5,6 @@ Dev-only. The root key is stored unencrypted under ``.pki/``, which git ignores.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from enum import Enum
@@ -23,6 +22,8 @@ from cryptography.hazmat.primitives.serialization import (
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from a2a_trust.identity.names import ANSName
+
+from .files import write_new
 
 ROOT_NAME = "A2A Trust Mock ANS Root"
 ROOT_LIFETIME = timedelta(days=3650)
@@ -133,8 +134,8 @@ class MockCA:
         """
         directory.mkdir(parents=True, exist_ok=True)
         key_pem = self._key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
-        _write_new(directory / KEY_FILE, key_pem, mode=0o600)
-        _write_new(directory / CERT_FILE, self._root.public_bytes(Encoding.PEM), mode=0o644)
+        write_new(directory / KEY_FILE, key_pem, mode=0o600)
+        write_new(directory / CERT_FILE, self._root.public_bytes(Encoding.PEM), mode=0o644)
 
     @property
     def root_certificate(self) -> x509.Certificate:
@@ -217,10 +218,3 @@ def _key_usage(*, digital_signature: bool = False, cert_sign: bool = False) -> x
         encipher_only=False,
         decipher_only=False,
     )
-
-
-def _write_new(path: Path, data: bytes, mode: int) -> None:
-    """Create ``path`` with ``data``; fail if it exists."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    with os.fdopen(fd, "wb") as file:
-        file.write(data)
