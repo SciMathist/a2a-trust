@@ -1,3 +1,5 @@
+"""Define the invoice specialist agent, which extracts fields from invoice text."""
+
 from google.adk.agents.llm_agent import Agent
 
 from agent.model_provider import OpenRouterModelProvider

@@ -1,5 +1,5 @@
-/agent/.env
-/agent/.adk/
+/poc/agent/.env
+/poc/agent/.adk/
 .venv
 __pycache__/
 A2A Audit Ledger.md

@@ -1,3 +1,5 @@
+"""Serve the root agent over A2A as an ASGI app."""
+
 import os
 
 from google.adk.a2a.utils.agent_to_a2a import to_a2a
