@@ -37,6 +37,7 @@ from .records import (
     EntryKind,
     Envelope,
     Pin,
+    RecordError,
     gap_id,
 )
 from .settings import LedgerSettings
@@ -47,6 +48,10 @@ Clock = Callable[[], int]
 
 ENTRY_RECORD = "entry"
 BLOCK_RECORD = "block"
+
+
+class LedgerCorruptError(Exception):
+    """Raised when the stored log does not form one valid chain."""
 
 
 @dataclass(frozen=True)
@@ -180,7 +185,11 @@ class Ledger:
         settings: LedgerSettings,
         clock: Clock,
     ) -> None:
-        """Open the log in ``store`` and rebuild its state from the stored records."""
+        """Open the log in ``store`` and rebuild its state from the stored records.
+
+        Raises:
+            LedgerCorruptError: If the stored records do not form one valid chain.
+        """
         self._store = store
         self.signer = signer
         self.signer_cert = signer_cert
@@ -255,34 +264,72 @@ class Ledger:
 
 
 def entries_and_blocks(records: list[dict[str, Any]]) -> Iterator[Entry | Block]:
-    """Parse stored records into entries and blocks, in order."""
-    for record in records:
-        yield _entry(record) if record.get("t") == ENTRY_RECORD else _block(record)
+    """Parse stored records into entries and blocks, in order.
+
+    Raises:
+        LedgerCorruptError: If a record has an unknown type or cannot be parsed.
+    """
+    for number, record in enumerate(records):
+        try:
+            if record.get("t") == ENTRY_RECORD:
+                yield _entry(record)
+            elif record.get("t") == BLOCK_RECORD:
+                yield _block(record)
+            else:
+                raise LedgerCorruptError(f"record {number} has an unknown type")
+        except RecordError:
+            raise LedgerCorruptError(f"record {number} cannot be parsed") from None
 
 
 def _replay(records: list[dict[str, Any]]) -> _State:
-    """Rebuild the ledger state from stored records."""
+    """Rebuild the ledger state from stored records, checking the whole structure.
+
+    Raises:
+        LedgerCorruptError: If an index, link, head, root or range does not match.
+    """
     state = _State()
     for item in entries_and_blocks(records):
         if isinstance(item, Entry):
-            state = replace(
-                state,
-                next_index=item.index + 1,
-                pin=Pin(state.pin.block, item.head_after),
-                open_hashes=(*state.open_hashes, item.entry_hash()),
-                open_first_index=state.open_first_index if state.open_hashes else item.index,
-                open_since=state.open_since if state.open_hashes else item.ts,
-            )
+            state = _replay_entry(state, item)
         else:
-            block_hash = item.block_hash()
-            state = replace(
-                state,
-                pin=Pin(block_hash, block_hash),
-                height=item.height,
-                open_hashes=(),
-                open_since=None,
-            )
+            state = _replay_block(state, item)
     return state
+
+
+def _replay_entry(state: _State, entry: Entry) -> _State:
+    """Check one entry against the state before it and return the state after it."""
+    if entry.index != state.next_index:
+        raise LedgerCorruptError(f"entry {entry.index}: index gap or reorder")
+    if entry.state_before != state.pin:
+        raise LedgerCorruptError(f"entry {entry.index}: does not follow the state before it")
+    if not entry.head_valid():
+        raise LedgerCorruptError(f"entry {entry.index}: head does not match its content")
+    return replace(
+        state,
+        next_index=entry.index + 1,
+        pin=Pin(state.pin.block, entry.head_after),
+        open_hashes=(*state.open_hashes, entry.entry_hash()),
+        open_first_index=state.open_first_index if state.open_hashes else entry.index,
+        open_since=state.open_since if state.open_hashes else entry.ts,
+    )
+
+
+def _replay_block(state: _State, block: Block) -> _State:
+    """Check one block against the open entries and return the state after it."""
+    if (
+        not state.open_hashes
+        or block.height != state.height + 1
+        or block.prev_block != state.pin.block
+        or block.first_index != state.open_first_index
+        or block.last_index != state.next_index - 1
+        or block.last_head != state.pin.head
+        or block.root != merkle_root(list(state.open_hashes))
+    ):
+        raise LedgerCorruptError(f"block {block.height}: does not match its entries")
+    block_hash = block.block_hash()
+    return replace(
+        state, pin=Pin(block_hash, block_hash), height=block.height, open_hashes=(), open_since=None
+    )
 
 
 def _entry(record: dict[str, Any]) -> Entry:
