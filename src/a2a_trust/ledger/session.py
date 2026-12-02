@@ -11,6 +11,9 @@ sender logs TIMEOUT and lists the seq as abandoned until the peer's ack passes
 it. The receiver then logs CLOSED, lets its gap-free point move past the seq,
 and refuses the message if it arrives later.
 
+After a restart, ``restore`` rebuilds the state from the log. Payloads are never
+stored, so ``restart`` gives up on every message still unacked at once.
+
 The session does no I/O. Each call runs inside one ledger batch and returns
 what the caller must do next. Peer state is copied before a call and adopted
 only after the batch commits, so a failed call changes nothing.
@@ -25,12 +28,13 @@ from enum import Enum
 from a2a_trust.identity.certificates import VerifiedIdentity
 from a2a_trust.identity.names import ANSName
 
-from .log import Clock, EntrySpec, Ledger, LedgerBatch
+from .log import Clock, EntrySpec, Ledger, LedgerBatch, entries_and_blocks
 from .records import (
     MAX_WINDOW,
     ZERO,
     Ack,
     AckPolicy,
+    Entry,
     EntryKind,
     Envelope,
     EnvelopeKind,
@@ -159,6 +163,68 @@ class Session:
         self._settings = settings
         self._clock = clock
         self._peers: dict[ANSName, _Peer] = {}
+
+    @classmethod
+    def restore(
+        cls, me: ANSName, ledger: Ledger, settings: LedgerSettings, clock: Clock
+    ) -> Session:
+        """Rebuild the session for ``me`` from the entries already in ``ledger``.
+
+        Call ``restart`` next: messages that were unacked have no payload any more.
+        """
+        session = cls(me, ledger, settings, clock)
+        for item in entries_and_blocks(ledger.records()):
+            if isinstance(item, Entry):
+                session._replay(item)
+        return session
+
+    def restart(self) -> Due:
+        """Give up on every unacked message (its payload is gone) and say which peers to tell."""
+        timed_out: list[TimedOut] = []
+        updated: dict[ANSName, _Peer] = {}
+        with self._ledger.batch() as b:
+            for name, committed in self._peers.items():
+                if not committed.unacked:
+                    continue
+                p = committed.copy()
+                for seq, out in sorted(p.unacked.items()):
+                    digest = out.envelope.obj_hash()
+                    b.add(EntrySpec.timeout(name, out.envelope.conv, seq, digest, "restart"))
+                    timed_out.append(TimedOut(name, seq, out.envelope.conv, digest))
+                    p.abandoned.add(seq)
+                p.unacked.clear()
+                updated[name] = p
+        self._peers.update(updated)
+        peers = tuple(sorted(updated, key=str))
+        return Due(resend=(), ack_only=peers, timed_out=tuple(timed_out))
+
+    def _replay(self, entry: Entry) -> None:
+        """Apply one logged entry to the state, by the same rules as when it was written."""
+        p = self._peer(entry.peer).copy()
+        env = entry.envelope
+        if entry.kind in (EntryKind.SEND, EntryKind.ACK) and env is not None:
+            p.owed_since = None
+            if entry.kind is EntryKind.SEND:
+                p.sent_hash[env.seq] = entry.obj_hash
+                p.unacked[env.seq] = Outgoing(env, b"", entry.ts, entry.ts)
+                p.next_seq = env.seq + 1
+                p.last_sent = entry.obj_hash
+        elif entry.kind is EntryKind.RECV and env is not None:
+            self._settle(p, env.ack, entry.ts)
+            if env.kind is EnvelopeKind.MSG:
+                self._mark_received(p, env, entry.obj_hash, entry.ts)
+                p.owed_since = p.owed_since if p.owed_since is not None else entry.ts
+        elif entry.kind is EntryKind.MISSING:
+            p.reported.add(entry.seq)
+        elif entry.kind is EntryKind.CLOSED:
+            p.closed.add(entry.seq)
+            p.gap_since.pop(entry.seq, None)
+            p.reported.discard(entry.seq)
+            _advance(p)
+        elif entry.kind is EntryKind.TIMEOUT:
+            p.unacked.pop(entry.seq, None)
+            p.abandoned.add(entry.seq)
+        self._peers[entry.peer] = p
 
     # ---------- sending ----------
 
