@@ -92,6 +92,7 @@ class Registration:
     created_at: datetime
     identity_csr_pem: str | None = None
     identity_cert_pems: tuple[str, ...] = field(default=())
+    activated_at: datetime | None = None
     revoked_at: datetime | None = None
     revocation_reason: RevocationReason | None = None
 
@@ -235,7 +236,8 @@ class Registry:
             RegistryError: ``NOT_FOUND``, ``FORBIDDEN`` or ``INVALID_STATE``.
         """
         registration = self._owned(owner, agent_id, LifecycleStatus.PENDING_DNS)
-        return self._put(replace(registration, status=LifecycleStatus.ACTIVE))
+        active = replace(registration, status=LifecycleStatus.ACTIVE, activated_at=self._clock())
+        return self._put(active)
 
     def revoke(self, owner: str, agent_id: str, reason: RevocationReason) -> Registration:
         """Revoke an ``ACTIVE`` or ``PENDING_DNS`` registration.
@@ -297,6 +299,7 @@ def _to_json(registration: Registration) -> dict[str, Any]:
         ],
         "status": registration.status.value,
         "createdAt": registration.created_at.isoformat(),
+        "activatedAt": registration.activated_at.isoformat() if registration.activated_at else None,
         "identityCsrPEM": registration.identity_csr_pem,
         "identityCertificatePEMs": list(registration.identity_cert_pems),
         "revokedAt": registration.revoked_at.isoformat() if registration.revoked_at else None,
@@ -318,6 +321,7 @@ def _from_json(row: dict[str, Any]) -> Registration:
         ),
         status=LifecycleStatus(row["status"]),
         created_at=datetime.fromisoformat(row["createdAt"]),
+        activated_at=datetime.fromisoformat(row["activatedAt"]) if row["activatedAt"] else None,
         identity_csr_pem=row["identityCsrPEM"],
         identity_cert_pems=tuple(row["identityCertificatePEMs"]),
         revoked_at=datetime.fromisoformat(row["revokedAt"]) if row["revokedAt"] else None,

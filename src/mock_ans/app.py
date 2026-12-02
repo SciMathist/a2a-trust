@@ -13,6 +13,7 @@ from __future__ import annotations
 import hmac
 import json
 import re
+import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -41,6 +42,10 @@ from .registry import (
 MAX_BODY_BYTES = 64 * 1024
 MAX_DISPLAY_NAME = 64
 MAX_COMMENTS = 200
+MOCK_RA_ID = "mock-ans"
+UNSIGNED = "mock-unsigned"
+# Type token from the ANS-1 worked example; the spec gives no full list of types.
+IDENTITY_CERT_TYPE = "X509-OV-CLIENT"
 _VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})", re.ASCII)
 _STATUS_BY_CODE = {
     RegistryErrorCode.NOT_FOUND: 404,
@@ -178,7 +183,10 @@ def create_app(
             registration = registry.badge(request.path_params["agent_id"])
         except RegistryError:
             return _error(404, "NOT_FOUND")
-        return JSONResponse(badge_document(registration))
+        document = badge_document(registration)
+        if document is None:
+            return _error(404, "NOT_FOUND")
+        return JSONResponse(document)
 
     agent = "/v2/ans/agents/{agent_id}"
     return Starlette(
@@ -194,29 +202,58 @@ def create_app(
     )
 
 
-def badge_document(registration: Registration) -> dict[str, Any]:
-    """Build the public TL badge for a registration.
+def badge_document(registration: Registration) -> dict[str, Any] | None:
+    """Build the public TL badge, or ``None`` while the registration has no TL event.
 
-    The field names follow ANS-1 section 6.1 (``attestations.identityCerts[]`` with
-    ``fingerprint`` and ``notAfter``). The TL schema was not read verbatim, so this
-    one function holds every badge field name.
+    The shape is the V2 ``TransparencyLog`` envelope of ``api-spec-tl-v2.yaml``. The
+    latest event is ``AGENT_REGISTERED`` (sealed at activation) or ``AGENT_REVOKED``.
+    A registration that never became active has no event, so the TL answers 404.
+    The mock does not sign: ``signature`` fields and ``merkleProof`` are placeholders.
     """
-    certs = [
-        x509.load_pem_x509_certificate(p.encode("ascii")) for p in registration.identity_cert_pems
-    ]
-    return {
-        "agentId": registration.agent_id,
+    if registration.activated_at is None:
+        return None
+    event: dict[str, Any] = {
+        "ansId": registration.agent_id,
         "ansName": str(registration.ans_name),
-        "status": registration.status.value,
-        "attestations": {
-            "identityCerts": [
-                {
-                    "fingerprint": str(CertFingerprint.of(cert)),
-                    "notAfter": cert.not_valid_after_utc.isoformat(),
-                }
-                for cert in certs
-            ]
+        "raId": MOCK_RA_ID,
+        "agent": {
+            "host": registration.ans_name.agent_host,
+            "name": registration.display_name,
+            "version": registration.ans_name.version,
         },
+    }
+    if registration.revoked_at is not None and registration.revocation_reason is not None:
+        event["eventType"] = "AGENT_REVOKED"
+        event["timestamp"] = registration.revoked_at.isoformat()
+        event["revokedAt"] = registration.revoked_at.isoformat()
+        event["revocationReasonCode"] = registration.revocation_reason.value
+    else:
+        event["eventType"] = "AGENT_REGISTERED"
+        event["timestamp"] = registration.activated_at.isoformat()
+        event["attestations"] = {
+            "identityCerts": [_attested_cert(pem) for pem in registration.identity_cert_pems],
+            "serverCerts": [],
+        }
+    log_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{registration.agent_id}/{event['eventType']}")
+    return {
+        "schemaVersion": "V2",
+        "status": registration.status.value,
+        "signature": UNSIGNED,
+        "merkleProof": {"leafIndex": 0, "treeSize": 1, "leafHash": "", "rootHash": "", "path": []},
+        "payload": {
+            "logId": str(log_id),
+            "producer": {"event": event, "keyId": MOCK_RA_ID, "signature": UNSIGNED},
+        },
+    }
+
+
+def _attested_cert(pem: str) -> dict[str, str]:
+    """Build one ``identityCerts[]`` entry (ANS-1 section 6.1)."""
+    cert = x509.load_pem_x509_certificate(pem.encode("ascii"))
+    return {
+        "fingerprint": str(CertFingerprint.of(cert)),
+        "type": IDENTITY_CERT_TYPE,
+        "notAfter": cert.not_valid_after_utc.isoformat(),
     }
 
 

@@ -25,7 +25,7 @@ Do not use it in production. The official ANS (`ans-ra`, `ans-tl`) replaces it l
 | `GET` | `/v2/ans/agents/{agentId}` | Bearer | Agent details |
 | `GET` | `/v2/ans/agents/{agentId}/certificates/identity` | Bearer | Certificates and chain |
 | `POST` | `/v2/ans/agents/{agentId}/revoke` | Bearer | Status `REVOKED` |
-| `GET` | `/v1/agents/{agentId}` | None | TL badge: status and attested fingerprints |
+| `GET` | `/v1/agents/{agentId}` | None | TL badge of the latest event. `404` before activation |
 
 ## Use the command
 
@@ -44,9 +44,11 @@ All files go into `.pki/`. Git ignores this folder. Each command fails if a file
 - The mock accepts and ignores `serverCsrPEM` and `serverCertificatePEM`. It issues no server certificates.
 - Only the owner of the API key can read or change a registration. The badge is public.
 - Error replies contain only a fixed code, for example `{"code": "ANS_NAME_TAKEN"}`.
+- The badge has the V2 `TransparencyLog` shape of `api-spec-tl-v2.yaml`. The event is at `payload.producer.event`.
 
 ## Differences from the official ANS
 
-- The badge field names come from ANS-1 section 6.1. The TL schema was not read verbatim. `app.badge_document` holds all badge field names.
+- The mock does not sign the badge. The `signature` fields and `merkleProof` are placeholders.
+- The mock emits only `AGENT_REGISTERED` and `AGENT_REVOKED`. It never emits `WARNING` or `EXPIRED` statuses.
 - `nextSteps` in the registration reply has a simplified shape.
 - There is one API key and one owner per `init`.

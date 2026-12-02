@@ -65,10 +65,19 @@ def test_badge_is_public_and_lists_fingerprints(client: TestClient) -> None:
 
     badge = client.get(f"/v1/agents/{agent_id}").json()
 
+    event = badge["payload"]["producer"]["event"]
+    assert badge["schemaVersion"] == "V2"
     assert badge["status"] == "ACTIVE"
-    assert badge["ansName"] == "ans://v1.0.0.invoice.agents.example"
+    assert event["eventType"] == "AGENT_REGISTERED"
+    assert event["ansId"] == agent_id
+    assert event["ansName"] == "ans://v1.0.0.invoice.agents.example"
+    assert event["agent"] == {
+        "host": "invoice.agents.example",
+        "name": "Invoice Specialist",
+        "version": "1.0.0",
+    }
     fingerprint = str(CertFingerprint.of(x509.load_pem_x509_certificate(pem.encode())))
-    assert badge["attestations"]["identityCerts"][0]["fingerprint"] == fingerprint
+    assert event["attestations"]["identityCerts"][0]["fingerprint"] == fingerprint
 
 
 def test_revoke_shows_in_the_badge(client: TestClient) -> None:
@@ -81,7 +90,24 @@ def test_revoke_shows_in_the_badge(client: TestClient) -> None:
 
     assert response.json()["status"] == "REVOKED"
     assert response.json()["reason"] == "KEY_COMPROMISE"
-    assert client.get(f"/v1/agents/{agent_id}").json()["status"] == "REVOKED"
+    badge = client.get(f"/v1/agents/{agent_id}").json()
+    event = badge["payload"]["producer"]["event"]
+    assert badge["status"] == "REVOKED"
+    assert event["eventType"] == "AGENT_REVOKED"
+    assert event["revocationReasonCode"] == "KEY_COMPROMISE"
+    assert "attestations" not in event
+
+
+@pytest.mark.parametrize("steps", [(), ("verify-acme",)])
+def test_pending_agent_has_no_badge(client: TestClient, steps: tuple[str, ...]) -> None:
+    """The TL has no event until activation, so a pending agent's badge is 404."""
+    agent_id = client.post("/v2/ans/agents", json=registration_body(), headers=AUTH).json()[
+        "agentId"
+    ]
+    for step in steps:
+        client.post(f"/v2/ans/agents/{agent_id}/{step}", headers=AUTH)
+
+    assert client.get(f"/v1/agents/{agent_id}").status_code == 404
 
 
 @pytest.mark.parametrize(

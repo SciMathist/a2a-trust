@@ -101,7 +101,7 @@ def test_badge_of_another_agent_is_not_attested() -> None:
     """A resolver that points at another agent's badge does not pass the identity."""
 
     async def scenario() -> None:
-        """Register two agents and resolve the first name to the second id."""
+        """Activate two agents and resolve the first name to the second id."""
         mock = make_mock_ans()
         async with _asgi_client(mock) as http:
             _, cert = await _register_active(http)
@@ -109,6 +109,8 @@ def test_badge_of_another_agent_is_not_attested() -> None:
             other_id = (await http.post("/v2/ans/agents", json=other, headers=AUTH)).json()[
                 "agentId"
             ]
+            await http.post(f"/v2/ans/agents/{other_id}/verify-acme", headers=AUTH)
+            await http.post(f"/v2/ans/agents/{other_id}/verify-dns", headers=AUTH)
             client = TransparencyLogStatusClient(
                 http, BASE, StaticAgentIdResolver({NAME: other_id})
             )
@@ -138,37 +140,78 @@ def test_unknown_agent_is_unavailable() -> None:
     asyncio.run(scenario())
 
 
+AGENT_ID = "550e8400-e29b-41d4-a716-446655440000"
+
+
 def _stub_identity() -> VerifiedIdentity:
     """Return an identity verified against a separate mock CA, for stubbed TL replies."""
     mock = make_mock_ans()
     return _verify(mock, mock.ca.issue_identity(build_identity_csr(AGENT_KEY, NAME), NAME))
 
 
-def _badge(identity: VerifiedIdentity, **changes: Any) -> dict[str, Any]:
-    """Return a well-formed ACTIVE badge for ``identity`` with ``changes`` applied."""
-    badge: dict[str, Any] = {
-        "agentId": "agent-1",
-        "ansName": ANS_NAME,
-        "status": "ACTIVE",
-        "attestations": {"identityCerts": [{"fingerprint": str(identity.fingerprint)}]},
+def _envelope(event: Any, status: str) -> dict[str, Any]:
+    """Wrap a producer event in the V2 ``TransparencyLog`` badge envelope."""
+    return {
+        "schemaVersion": "V2",
+        "status": status,
+        "signature": "tl-jws",
+        "merkleProof": {"leafIndex": 0, "treeSize": 1, "leafHash": "", "rootHash": "", "path": []},
+        "payload": {
+            "logId": "0190a0f0-0000-7000-8000-000000000000",
+            "producer": {"event": event, "keyId": "ra-key", "signature": "ra-jws"},
+        },
     }
-    badge.update(changes)
-    return badge
 
 
-def _status_via(handler: Callable[[httpx.Request], httpx.Response]) -> RejectReason | None:
+def _badge(
+    identity: VerifiedIdentity,
+    *,
+    status: str = "ACTIVE",
+    ans_id: str = AGENT_ID,
+    ans_name: str = ANS_NAME,
+    fingerprints: list[Any] | None = None,
+) -> dict[str, Any]:
+    """Return a V2 ``AGENT_REGISTERED`` badge that attests ``identity`` unless told otherwise."""
+    listed = [str(identity.fingerprint)] if fingerprints is None else fingerprints
+    event = {
+        "ansId": ans_id,
+        "ansName": ans_name,
+        "eventType": "AGENT_REGISTERED",
+        "agent": {"host": NAME.agent_host, "name": "Invoice", "version": NAME.version},
+        "attestations": {"identityCerts": [{"fingerprint": f} for f in listed]},
+    }
+    return _envelope(event, status)
+
+
+def _revoked_badge(ans_name: str = ANS_NAME) -> dict[str, Any]:
+    """Return a V2 badge whose latest event is ``AGENT_REVOKED``, with no certificate list."""
+    event = {
+        "ansId": AGENT_ID,
+        "ansName": ans_name,
+        "eventType": "AGENT_REVOKED",
+        "agent": {"host": NAME.agent_host, "name": "Invoice", "version": NAME.version},
+        "revocationReasonCode": "KEY_COMPROMISE",
+        "revokedAt": "2026-06-01T12:00:00Z",
+    }
+    return _envelope(event, "REVOKED")
+
+
+def _status_via(
+    handler: Callable[[httpx.Request], httpx.Response],
+    identity: VerifiedIdentity | None = None,
+) -> RejectReason | None:
     """Run ``require_active`` against a stubbed TL; return the reason or ``None`` on pass."""
-    identity = _stub_identity()
+    checked = identity or _stub_identity()
 
     async def scenario() -> RejectReason | None:
         """Check the identity through the stub transport."""
         stub = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         async with stub:
             client = TransparencyLogStatusClient(
-                stub, BASE, StaticAgentIdResolver({NAME: "agent-1"})
+                stub, BASE, StaticAgentIdResolver({NAME: AGENT_ID})
             )
             try:
-                await require_active(client, identity)
+                await require_active(client, checked)
             except CertificateRejectedError as error:
                 return error.reason
             return None
@@ -176,17 +219,122 @@ def _status_via(handler: Callable[[httpx.Request], httpx.Response]) -> RejectRea
     return asyncio.run(scenario())
 
 
-def test_stubbed_good_badge_passes() -> None:
-    """The stub harness itself accepts a well-formed active badge."""
+def _serve(badge: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]:
+    """Return a stub TL handler that answers every request with ``badge``."""
+    return lambda _: httpx.Response(200, json=badge)
+
+
+def test_accepts_the_ans1_worked_example_badge() -> None:
+    """The ANS-1 A.1 example event passes, with its name and fingerprint set to ours."""
+    identity = _stub_identity()
+    event = {
+        "ansId": AGENT_ID,
+        "ansName": ANS_NAME,
+        "eventType": "AGENT_REGISTERED",
+        "agent": {"host": NAME.agent_host, "name": "Acme Support Agent", "version": "1.0.0"},
+        "attestations": {
+            "identityCerts": [
+                {
+                    "fingerprint": str(identity.fingerprint),
+                    "type": "X509-OV-CLIENT",
+                    "notAfter": "2026-10-05T18:00:00Z",
+                }
+            ],
+            "serverCerts": [
+                {
+                    "fingerprint": "SHA256:" + "d2" * 32,
+                    "type": "X509-DV-SERVER",
+                    "notAfter": "2026-10-05T18:00:00Z",
+                }
+            ],
+            "dnsRecordsProvisioned": [
+                {"name": f"_ans.{NAME.agent_host}", "type": "TXT", "data": "v=ans1; p=a2a"}
+            ],
+            "domainValidation": "ACME-DNS-01",
+        },
+        "expiresAt": "2026-10-05T18:00:00Z",
+        "issuedAt": "2026-04-05T18:00:00Z",
+        "raId": "ans-ra-local",
+        "timestamp": "2026-04-05T18:00:00Z",
+    }
+
+    assert _status_via(_serve(_envelope(event, "ACTIVE")), identity) is None
+
+
+def test_warning_badge_passes_like_active() -> None:
+    """WARNING (live, near expiry) passes when the badge attests the certificate."""
     identity = _stub_identity()
 
-    assert _status_via(lambda _: httpx.Response(200, json=_badge(identity))) is None
+    assert _status_via(_serve(_badge(identity, status="WARNING")), identity) is None
 
 
-def _attested(*entries: Any, status: str = "ACTIVE") -> bytes:
-    """Return badge bytes with the given ``identityCerts`` entries."""
-    body = {"status": status, "ansName": ANS_NAME, "attestations": {"identityCerts": list(entries)}}
-    return json.dumps(body).encode()
+def test_warning_badge_still_needs_the_fingerprint() -> None:
+    """WARNING without the certificate's fingerprint is not attested."""
+    identity = _stub_identity()
+    badge = _badge(identity, status="WARNING", fingerprints=[])
+
+    assert _status_via(_serve(badge), identity) is RejectReason.NOT_ATTESTED
+
+
+def test_revoked_badge_without_certificates_is_not_active() -> None:
+    """The latest event after revocation has no certificate list; it is still a revocation."""
+    assert _status_via(_serve(_revoked_badge())) is RejectReason.STATUS_NOT_ACTIVE
+
+
+@pytest.mark.parametrize("status", ["REVOKED", "EXPIRED", "DEPRECATED"])
+def test_terminal_or_deprecated_badge_is_not_active(status: str) -> None:
+    """Badge statuses other than ACTIVE and WARNING never pass."""
+    identity = _stub_identity()
+
+    assert _status_via(_serve(_badge(identity, status=status)), identity) is (
+        RejectReason.STATUS_NOT_ACTIVE
+    )
+
+
+def test_badge_for_another_agent_id_is_not_attested() -> None:
+    """A badge whose ``ansId`` is not the requested agent does not pass."""
+    identity = _stub_identity()
+    badge = _badge(identity, ans_id="11111111-1111-1111-1111-111111111111")
+
+    assert _status_via(_serve(badge), identity) is RejectReason.NOT_ATTESTED
+
+
+def test_badge_for_another_name_is_not_attested_even_when_revoked() -> None:
+    """The ANSName is checked before the status."""
+    badge = _revoked_badge(ans_name="ans://v1.0.0.billing.agents.example")
+
+    assert _status_via(_serve(badge)) is RejectReason.NOT_ATTESTED
+
+
+def test_active_badge_without_the_fingerprint_is_not_attested() -> None:
+    """An active badge that lists only other certificates does not pass."""
+    identity = _stub_identity()
+    badge = _badge(identity, fingerprints=["SHA256:" + "00" * 32])
+
+    assert _status_via(_serve(badge), identity) is RejectReason.NOT_ATTESTED
+
+
+def test_fingerprint_compare_uses_parsed_values() -> None:
+    """An upper-case fingerprint in the badge still matches."""
+    identity = _stub_identity()
+    upper = "SHA256:" + identity.fingerprint.digest.hex().upper()
+
+    assert CertFingerprint.parse(upper) == identity.fingerprint
+    assert _status_via(_serve(_badge(identity, fingerprints=[upper])), identity) is None
+
+
+def _without_event() -> bytes:
+    """Return an active V2 envelope whose ``payload`` has no producer event."""
+    badge = _envelope({}, "ACTIVE")
+    badge["payload"] = {"logId": "x"}
+    return json.dumps(badge).encode()
+
+
+def _with_entries(*entries: Any, status: str = "ACTIVE") -> bytes:
+    """Return V2 badge bytes whose ``identityCerts`` entries are ``entries`` verbatim."""
+    badge = _badge(_stub_identity(), status=status)
+    badge["payload"]["producer"]["event"]["attestations"]["identityCerts"] = list(entries)
+    return json.dumps(badge).encode()
 
 
 @pytest.mark.parametrize(
@@ -195,11 +343,13 @@ def _attested(*entries: Any, status: str = "ACTIVE") -> bytes:
         b"not json",
         b"[1, 2]",
         b'{"status": "ACTIVE"}',
-        _attested(status="WARNING"),
-        _attested({"fingerprint": 7}),
-        _attested({"fingerprint": "SHA256:zz"}),
-        _attested("not an object"),
-        json.dumps({"status": "ACTIVE", "ansName": ANS_NAME, "attestations": []}).encode(),
+        _without_event(),
+        json.dumps(_envelope("not an object", "ACTIVE")).encode(),
+        _with_entries(status="VERIFIED"),
+        _with_entries(status="BOGUS"),
+        _with_entries({"fingerprint": 7}),
+        _with_entries({"fingerprint": "SHA256:zz"}),
+        _with_entries("not an object"),
         b"{" + b" " * (64 * 1024) + b"}",
     ],
 )
@@ -250,13 +400,3 @@ def test_agent_id_is_url_encoded() -> None:
     asyncio.run(scenario())
 
     assert seen == [b"/v1/agents/..%2F..%2Fadmin%3Fx%3D1"]
-
-
-def test_fingerprint_compare_uses_parsed_values() -> None:
-    """An upper-case fingerprint in the badge still matches."""
-    identity = _stub_identity()
-    upper = "SHA256:" + identity.fingerprint.digest.hex().upper()
-    badge = _badge(identity, attestations={"identityCerts": [{"fingerprint": upper}]})
-
-    assert CertFingerprint.parse(upper) == identity.fingerprint
-    assert _status_via(lambda _: httpx.Response(200, content=json.dumps(badge))) is None

@@ -1,9 +1,16 @@
 """Status client that reads an agent's public badge from the ANS Transparency Log.
 
-The badge is keyed by ``agentId``. An ``AgentIdResolver`` finds the id for an
-ANSName: a static map now, a DNS ``_ans-badge`` lookup later. The client passes
-an identity only if the badge names the same ANSName and attests the exact
-certificate fingerprint. Every failure fails closed.
+The badge is the V2 ``TransparencyLog`` envelope of the agent's latest event
+(``api-spec-tl-v2.yaml``, ``GET /v1/agents/{agentId}``). The event sits at
+``payload.producer.event`` and carries ``ansId``, ``ansName`` and, for
+``AGENT_REGISTERED``, ``attestations.identityCerts[].fingerprint``.
+
+An ``AgentIdResolver`` finds the ``agentId`` for an ANSName: a static map now, a
+DNS ``_ans-badge`` lookup later. The client checks, in order: the event is for the
+requested agent and ANSName; the status is live (``ACTIVE`` or ``WARNING``);
+the event attests the exact certificate fingerprint. Every failure fails closed.
+
+The TL signature and Merkle proof in the badge are not checked yet (TODO "Later").
 """
 
 from __future__ import annotations
@@ -26,6 +33,17 @@ from a2a_trust.identity.names import ANSName
 from a2a_trust.identity.status import LifecycleStatus, StatusUnavailableError
 
 MAX_BADGE_BYTES = 64 * 1024
+
+# Badge statuses (TransparencyLog.status) mapped to lifecycle statuses. WARNING is
+# an ACTIVE agent near its sealed ``expiresAt`` (ANS-1 section 7.3); it is live.
+# VERIFIED belongs to identity badges, so it is absent and fails as unknown.
+_BADGE_STATUS = {
+    "ACTIVE": LifecycleStatus.ACTIVE,
+    "WARNING": LifecycleStatus.ACTIVE,
+    "DEPRECATED": LifecycleStatus.DEPRECATED,
+    "EXPIRED": LifecycleStatus.EXPIRED,
+    "REVOKED": LifecycleStatus.REVOKED,
+}
 
 
 class AgentIdResolver(Protocol):
@@ -78,7 +96,7 @@ class TransparencyLogStatusClient:
         """
         agent_id = await self._resolver.resolve(identity.ans_name)
         badge = await self._fetch_badge(agent_id)
-        return _status_if_attested(badge, identity)
+        return _status_if_attested(badge, agent_id, identity)
 
     async def _fetch_badge(self, agent_id: str) -> dict[str, Any]:
         """GET the badge and return it as a JSON object."""
@@ -98,16 +116,29 @@ class TransparencyLogStatusClient:
         return badge
 
 
-def _status_if_attested(badge: Mapping[str, Any], identity: VerifiedIdentity) -> LifecycleStatus:
-    """Check that the badge covers ``identity``; return its status."""
+def _status_if_attested(
+    badge: Mapping[str, Any], agent_id: str, identity: VerifiedIdentity
+) -> LifecycleStatus:
+    """Check that the badge's latest event covers ``identity``; return the mapped status."""
     try:
-        status = LifecycleStatus(badge.get("status"))
-        certs = badge["attestations"]["identityCerts"]
-        fingerprints = [CertFingerprint.parse(entry["fingerprint"]) for entry in certs]
-    except (ValueError, KeyError, TypeError, AttributeError, InvalidFingerprintError):
+        status = _BADGE_STATUS[badge["status"]]
+        event = badge["payload"]["producer"]["event"]
+        ans_id, ans_name = event["ansId"], event["ansName"]
+    except (KeyError, TypeError):
         raise StatusUnavailableError("malformed badge") from None
-    if badge.get("ansName") != str(identity.ans_name):
+    if ans_id != agent_id or ans_name != str(identity.ans_name):
         raise CertificateRejectedError(RejectReason.NOT_ATTESTED)
-    if not any(fingerprint == identity.fingerprint for fingerprint in fingerprints):
+    if status is not LifecycleStatus.ACTIVE:
+        return status
+    if identity.fingerprint not in _attested_fingerprints(event):
         raise CertificateRejectedError(RejectReason.NOT_ATTESTED)
     return status
+
+
+def _attested_fingerprints(event: Mapping[str, Any]) -> list[CertFingerprint]:
+    """Return the identity certificate fingerprints an ``AGENT_REGISTERED`` event attests."""
+    try:
+        entries = event["attestations"]["identityCerts"]
+        return [CertFingerprint.parse(entry["fingerprint"]) for entry in entries]
+    except (KeyError, TypeError, AttributeError, InvalidFingerprintError):
+        raise StatusUnavailableError("malformed badge") from None
