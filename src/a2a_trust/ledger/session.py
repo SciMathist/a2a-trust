@@ -6,6 +6,11 @@ of what the agent holds from that peer: ``upto`` (nothing missing at or below
 it), ``also`` (received above a gap) and ``missing`` (gaps open longer than the
 reorder window; the first report of each is logged as MISSING).
 
+A message with no receipt is resent every resend interval. At the deadline the
+sender logs TIMEOUT and lists the seq as abandoned until the peer's ack passes
+it. The receiver then logs CLOSED, lets its gap-free point move past the seq,
+and refuses the message if it arrives later.
+
 The session does no I/O. Each call runs inside one ledger batch and returns
 what the caller must do next. Peer state is copied before a call and adopted
 only after the batch commits, so a failed call changes nothing.
@@ -44,6 +49,7 @@ class RejectCode(Enum):
     STALE = "stale"
     TOO_FAR_AHEAD = "too_far_ahead"
     EQUIVOCATION = "equivocation"
+    ABANDONED = "abandoned"
 
 
 class EnvelopeRejectedError(Exception):
@@ -84,6 +90,28 @@ class Received:
     """My messages the peer reported missing: transmit them again now."""
 
 
+@dataclass(frozen=True)
+class TimedOut:
+    """A message the session gave up on; tell the agent it was not receipted."""
+
+    peer: ANSName
+    seq: int
+    conv: bytes | None
+    obj_hash: bytes
+
+
+@dataclass(frozen=True)
+class Due:
+    """What ``tick`` found due."""
+
+    resend: tuple[tuple[ANSName, Outgoing], ...]
+    """Messages to transmit again, with their peer."""
+    ack_only: tuple[ANSName, ...]
+    """Peers that need an ack-only now: an owed receipt, a gap report or an abandon notice."""
+    timed_out: tuple[TimedOut, ...]
+    """Messages given up on in this tick."""
+
+
 @dataclass
 class _Peer:
     """Everything tracked for one peer, in both directions."""
@@ -99,6 +127,8 @@ class _Peer:
     gap_since: dict[int, int] = field(default_factory=dict)
     reported: set[int] = field(default_factory=set)
     owed_since: int | None = None
+    abandoned: set[int] = field(default_factory=set)
+    closed: set[int] = field(default_factory=set)
 
     def copy(self) -> _Peer:
         """Return a copy whose containers can change without touching this one."""
@@ -110,7 +140,13 @@ class _Peer:
             prev_claim=dict(self.prev_claim),
             gap_since=dict(self.gap_since),
             reported=set(self.reported),
+            abandoned=set(self.abandoned),
+            closed=set(self.closed),
         )
+
+    def abandoned_to_list(self) -> tuple[int, ...]:
+        """Return my abandoned seqs the peer has not yet passed."""
+        return tuple(sorted(s for s in self.abandoned if s > self.peer_upto))
 
 
 class Session:
@@ -154,6 +190,7 @@ class Session:
                 p.last_sent,
                 sha256(payload),
                 ack,
+                p.abandoned_to_list(),
                 ack_policy,
                 b,
             )
@@ -173,7 +210,16 @@ class Session:
         with self._ledger.batch() as b:
             ack = self._ack(b, peer, p, self._clock())
             env = self._sign(
-                EnvelopeKind.ACK_ONLY, peer, None, 0, ZERO, ZERO, ack, AckPolicy.PIGGYBACK, b
+                EnvelopeKind.ACK_ONLY,
+                peer,
+                None,
+                0,
+                ZERO,
+                ZERO,
+                ack,
+                p.abandoned_to_list(),
+                AckPolicy.PIGGYBACK,
+                b,
             )
             b.add(EntrySpec.for_envelope(EntryKind.ACK, env))
         p.owed_since = None
@@ -189,6 +235,7 @@ class Session:
         prev: bytes,
         payload_hash: bytes,
         ack: Ack,
+        abandoned: tuple[int, ...],
         ack_policy: AckPolicy,
         b: LedgerBatch,
     ) -> Envelope:
@@ -203,7 +250,7 @@ class Session:
             prev=prev,
             payload_hash=payload_hash,
             ack=ack,
-            abandoned=(),
+            abandoned=abandoned,
             ack_policy=ack_policy,
             pin=b.pin(),
         ).signed(self._ledger.signer)
@@ -234,22 +281,26 @@ class Session:
         digest = env.obj_hash()
         if env.kind is EnvelopeKind.MSG:
             self._check_seq(p, env.seq)
+            if env.seq in p.closed:
+                raise EnvelopeRejectedError(RejectCode.ABANDONED)
             known = p.got.get(env.seq)
             if known is not None and hmac.compare_digest(known, digest):
                 return self._duplicate(env, p, now)
             if known is not None:
                 self._log_evidence(env)
                 raise EnvelopeRejectedError(RejectCode.EQUIVOCATION)
+        is_msg = env.kind is EnvelopeKind.MSG
         with self._ledger.batch() as b:
-            if env.kind is EnvelopeKind.MSG and not _chain_fits(p, env, digest):
+            if is_msg and not _chain_fits(p, env, digest):
                 b.add(EntrySpec.for_envelope(EntryKind.ANOMALY, env, "prev_mismatch"))
             b.add(EntrySpec.for_envelope(EntryKind.RECV, env))
-            settled, resend, valid = self._settle(p, env.ack)
+            settled, resend, valid = self._settle(p, env.ack, now)
             if not valid:
                 b.add(EntrySpec.for_envelope(EntryKind.ANOMALY, env, "unknown_ack"))
-        is_msg = env.kind is EnvelopeKind.MSG
+            if is_msg:
+                self._mark_received(p, env, digest, now)
+            self._close_abandoned(b, env.sender, p, env.abandoned)
         if is_msg:
-            self._mark_received(p, env, digest, now)
             p.owed_since = p.owed_since if p.owed_since is not None else now
         self._peers[env.sender] = p
         ack_now = is_msg and env.ack_policy is AckPolicy.IMMEDIATE
@@ -288,16 +339,21 @@ class Session:
         with self._ledger.batch() as b:
             b.add(EntrySpec.for_envelope(EntryKind.EQUIVOCATION, env))
 
-    def _settle(self, p: _Peer, ack: Ack) -> tuple[tuple[int, ...], tuple[Outgoing, ...], bool]:
+    def _settle(
+        self, p: _Peer, ack: Ack, now: int
+    ) -> tuple[tuple[int, ...], tuple[Outgoing, ...], bool]:
         """Apply the peer's ack to my unacked messages.
 
         Returns the newly settled seqs, the messages to resend, and whether every
-        claim names a message I really sent. A bad claim settles nothing.
+        claim names a message I really sent (a seq I abandoned may be acked as
+        the zero hash). A bad claim settles nothing.
         """
         floor = p.peer_upto - MAX_WINDOW
         claims = [*ack.also, *([(ack.upto, ack.upto_hash)] if ack.upto else [])]
         for seq, digest in claims:
             if seq <= floor:
+                continue
+            if seq in p.abandoned and digest == ZERO:
                 continue
             sent = p.sent_hash.get(seq)
             if sent is None or not hmac.compare_digest(sent, digest):
@@ -309,8 +365,13 @@ class Session:
         p.peer_upto = max(p.peer_upto, ack.upto)
         for seq in [s for s in p.sent_hash if s < p.peer_upto - MAX_WINDOW]:
             del p.sent_hash[seq]
-        resend = tuple(p.unacked[s] for s in ack.missing if s in p.unacked)
-        return settled, resend, True
+        p.abandoned = {s for s in p.abandoned if s >= p.peer_upto - MAX_WINDOW}
+        resend = []
+        for seq in ack.missing:
+            if seq in p.unacked:
+                p.unacked[seq] = replace(p.unacked[seq], last_sent_ms=now)
+                resend.append(p.unacked[seq])
+        return settled, tuple(resend), True
 
     def _mark_received(self, p: _Peer, env: Envelope, digest: bytes, now: int) -> None:
         """Record a new message, move the gap-free point, and start windows for new gaps."""
@@ -318,18 +379,74 @@ class Session:
         p.prev_claim[env.seq] = env.prev
         p.gap_since.pop(env.seq, None)
         p.reported.discard(env.seq)
-        while p.upto + 1 in p.got:
-            p.upto += 1
+        _advance(p)
         for seq in range(p.upto + 1, env.seq):
-            if seq not in p.got:
+            if seq not in p.got and seq not in p.closed:
                 p.gap_since.setdefault(seq, now)
-        for seq in [s for s in p.got if s < p.upto - MAX_WINDOW]:
-            del p.got[seq]
-            p.prev_claim.pop(seq, None)
+
+    def _close_abandoned(
+        self, b: LedgerBatch, peer: ANSName, p: _Peer, abandoned: tuple[int, ...]
+    ) -> None:
+        """Close the gaps the sender gave up on, log each as CLOSED, and move ``upto`` on."""
+        for seq in abandoned:
+            if seq <= p.upto or seq > p.upto + MAX_WINDOW or seq in p.got or seq in p.closed:
+                continue
+            p.closed.add(seq)
+            p.gap_since.pop(seq, None)
+            p.reported.discard(seq)
+            b.add(EntrySpec.gap(EntryKind.CLOSED, peer, seq))
+        _advance(p)
+
+    # ---------- timers ----------
+
+    def tick(self) -> Due:
+        """Log timeouts and return everything due now: resends, ack-only messages, timeouts."""
+        now = self._clock()
+        s = self._settings
+        resend: list[tuple[ANSName, Outgoing]] = []
+        notify: set[ANSName] = set()
+        timed_out: list[TimedOut] = []
+        updated: dict[ANSName, _Peer] = {}
+        with self._ledger.batch() as b:
+            for name, committed in self._peers.items():
+                p = committed.copy()
+                for seq, out in sorted(p.unacked.items()):
+                    env = out.envelope
+                    if now - out.first_sent_ms >= s.ack_deadline_ms:
+                        digest = env.obj_hash()
+                        b.add(EntrySpec.timeout(name, env.conv, seq, digest, "deadline"))
+                        del p.unacked[seq]
+                        p.abandoned.add(seq)
+                        timed_out.append(TimedOut(name, seq, env.conv, digest))
+                        notify.add(name)
+                    elif now - out.last_sent_ms >= s.resend_interval_ms:
+                        p.unacked[seq] = replace(out, last_sent_ms=now)
+                        resend.append((name, out))
+                if p.owed_since is not None and now - p.owed_since >= s.ack_delay_ms:
+                    notify.add(name)
+                if any(
+                    seq not in p.reported and now - since >= s.reorder_window_ms
+                    for seq, since in p.gap_since.items()
+                ):
+                    notify.add(name)
+                updated[name] = p
+        self._peers.update(updated)
+        return Due(tuple(resend), tuple(sorted(notify, key=str)), tuple(timed_out))
 
     def _peer(self, name: ANSName) -> _Peer:
         """Return the committed state for ``name``, or a fresh one."""
         return self._peers.get(name) or _Peer()
+
+
+def _advance(p: _Peer) -> None:
+    """Move the gap-free point over received and closed seqs; forget history below the window."""
+    while p.upto + 1 in p.got or p.upto + 1 in p.closed:
+        p.upto += 1
+    floor = p.upto - MAX_WINDOW
+    for seq in [s for s in p.got if s < floor]:
+        del p.got[seq]
+        p.prev_claim.pop(seq, None)
+    p.closed = {s for s in p.closed if s >= floor}
 
 
 def _chain_fits(p: _Peer, env: Envelope, digest: bytes) -> bool:
