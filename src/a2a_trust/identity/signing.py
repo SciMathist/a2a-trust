@@ -31,6 +31,7 @@ class Purpose(Enum):
 
     ENVELOPE = "envelope"
     BLOCK = "block"
+    ENTRY = "entry"
 
     @property
     def tag(self) -> bytes:

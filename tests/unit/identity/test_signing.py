@@ -47,6 +47,19 @@ def test_signatures_are_low_s() -> None:
         assert int.from_bytes(signature[32:], "big") <= P256_ORDER // 2
 
 
+@pytest.mark.parametrize(
+    ("made_for", "checked_as"),
+    [(a, b) for a in Purpose for b in Purpose if a is not b],
+)
+def test_signature_never_verifies_for_another_purpose(
+    made_for: Purpose, checked_as: Purpose
+) -> None:
+    """A signature made for one purpose fails for every other purpose."""
+    signer = _signer()
+
+    assert not verify_signature(signer.public_key(), checked_as, DATA, signer.sign(made_for, DATA))
+
+
 def test_envelope_signature_does_not_verify_as_block() -> None:
     """A signature made for one purpose fails for the other."""
     signer = _signer()

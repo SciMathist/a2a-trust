@@ -26,7 +26,7 @@ Each failed step raises `CertificateRejectedError`. Its `reason` is a `RejectRea
 ## Sign data
 
 1. Make a `KeySigner` from the P-256 private key.
-2. Call `signer.sign(Purpose.ENVELOPE, data)` or `signer.sign(Purpose.BLOCK, data)`.
+2. Call `signer.sign(purpose, data)` with `Purpose.ENVELOPE`, `Purpose.BLOCK` or `Purpose.ENTRY`.
 3. Verify with `verify_signature(public_key, purpose, data, signature)`.
 
 ## Add a status backend
