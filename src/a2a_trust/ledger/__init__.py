@@ -1,1 +1,1 @@
-"""Tamper-evident audit ledger: records, Merkle blocks, signing, and the draft sidecar."""
+"""Tamper-evident audit ledger: records, the append-only log, Merkle blocks and the auditor."""
