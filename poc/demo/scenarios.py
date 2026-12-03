@@ -6,6 +6,7 @@ expected refusal happened, and what the sidecar said. No scenario needs an LLM.
 
 from __future__ import annotations
 
+import copy
 import threading
 import time
 import uuid
@@ -18,24 +19,39 @@ import httpx
 import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.hazmat.primitives.serialization import Encoding, load_pem_private_key
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from a2a_trust.extension import TrustParams, declare
+from a2a_trust.identity.certificates import load_pem_chain
 from a2a_trust.identity.csr import build_identity_csr
+from a2a_trust.identity.fingerprint import CertFingerprint
 from a2a_trust.identity.names import ANSName
-from a2a_trust.ledger.store import FileLogStore
+from a2a_trust.identity.signing import KeySigner
+from a2a_trust.ledger.log import EntrySpec, Ledger
+from a2a_trust.ledger.records import Entry
+from a2a_trust.ledger.settings import LedgerSettings
+from a2a_trust.ledger.store import FileLogStore, MemoryLogStore
 from mock_ans.ca import MockCA
-from mock_ans.cli import AGENT_ID_FILE, API_KEY_FILE, revoke_agent
+from mock_ans.cli import (
+    AGENT_CHAIN_FILE,
+    AGENT_ID_FILE,
+    AGENT_KEY_FILE,
+    API_KEY_FILE,
+    revoke_agent,
+)
 from mock_ans.registry import RevocationReason
 
+from .ask import ask
+from .audit import audit_side, read_log, summary
 from .layout import PLAIN_HOST, ROGUE_HOST, Layout
 from .setup import PEER_RECHECK_MS
 
 CARD_PATH = "/.well-known/agent-card.json"
+SAMPLE_INVOICE = "Invoice INV-2026-7 from Acme. Total: 120.50 EUR"
 
 
 @dataclass(frozen=True)
@@ -112,13 +128,76 @@ def revoked(layout: Layout, wait: Callable[[float], None] = time.sleep) -> Outco
     return _refused("revoked", peer_card(layout, layout.invoice.host), "status_not_active")
 
 
+def tampered_log(layout: Layout) -> Outcome:
+    """Change one entry in a copy of the root ledger; the audit finds it.
+
+    The live ledger is not changed: a damaged ledger stops the sidecar at its next start.
+    """
+    _ensure_exchange(layout)
+    records = copy.deepcopy(read_log(layout, layout.root))
+    baseline = audit_side(layout, layout.root, records)
+    first = next(r for r in records if r["t"] == "entry")
+    first["ts"] += 1
+    report = audit_side(layout, layout.root, records)
+    detail = f"before: {summary(baseline)}; after editing one entry: {summary(report)}"
+    return Outcome("tampered-log", baseline.clean and not report.clean, detail)
+
+
+def forked_log(layout: Layout) -> Outcome:
+    """Rebuild and re-sign the root ledger without its first message, with the real key.
+
+    Every signature is valid, but the pins the invoice side holds no longer match.
+    """
+    _ensure_exchange(layout)
+    real = read_log(layout, layout.root)
+    baseline = audit_side(layout, layout.root, real)
+    key = load_pem_private_key(
+        (layout.identity_dir(layout.root) / AGENT_KEY_FILE).read_bytes(), password=None
+    )
+    if not isinstance(key, ec.EllipticCurvePrivateKey):
+        return Outcome("forked-log", False, "the root identity key is not an EC key")
+    store = MemoryLogStore()
+    signer = KeySigner(key)
+    forged = Ledger(store, signer, _own_fingerprint(layout), LedgerSettings(), _wall_clock_ms)
+    entries = [
+        Entry.from_json({k: v for k, v in r.items() if k != "t"}) for r in real if r["t"] == "entry"
+    ]
+    for e in entries[1:]:
+        spec = EntrySpec(e.kind, e.peer, e.conv, e.seq, e.obj_hash, e.envelope, e.detail)
+        with forged.batch() as batch:
+            batch.add(spec)
+    report = audit_side(layout, layout.root, store.read())
+    detail = f"before: {summary(baseline)}; after a re-signed rewrite: {summary(report)}"
+    return Outcome("forked-log", baseline.clean and not report.clean, detail)
+
+
 SCENARIOS: dict[str, Callable[[Layout], Outcome]] = {
     "plain-peer": plain_peer,
     "plain-caller": plain_caller,
     "untrusted-ca": untrusted_ca,
+    "tampered-log": tampered_log,
+    "forked-log": forked_log,
     "revoked": revoked,
 }
 """Every scenario by name. ``revoked`` changes mock ANS for good, so it runs last."""
+
+
+def _ensure_exchange(layout: Layout, settle_s: float = 2.0) -> None:
+    """Make sure the root ledger has a message; then let the receipts settle."""
+    if not any(r["t"] == "entry" for r in read_log(layout, layout.root)):
+        ask(f"http://127.0.0.1:{layout.root.agent_port}/", SAMPLE_INVOICE)
+    time.sleep(settle_s)
+
+
+def _own_fingerprint(layout: Layout) -> CertFingerprint:
+    """Return the fingerprint of the root agent's certificate."""
+    chain = load_pem_chain((layout.identity_dir(layout.root) / AGENT_CHAIN_FILE).read_bytes())
+    return CertFingerprint.of(chain[0])
+
+
+def _wall_clock_ms() -> int:
+    """Return the current time in milliseconds, for the forger's ledger."""
+    return time.time_ns() // 1_000_000
 
 
 def _entry_count(layout: Layout, name: str) -> int:

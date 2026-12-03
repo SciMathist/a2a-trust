@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 
 from .ask import AskError, ask
+from .audit import audit_side, summary
 from .layout import Layout
 from .processes import ProcessError, plan, start, stop
 from .scenarios import SCENARIOS
@@ -41,6 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     scenario = commands.add_parser("scenario", help="run one refusal scenario, or all")
     scenario.add_argument("name", choices=[*SCENARIOS, "all"])
     scenario.set_defaults(run=_scenario)
+    commands.add_parser("audit", help="audit both ledgers").set_defaults(run=_audit)
     commands.add_parser("stop", help="stop every PoC process").set_defaults(run=_stop)
     commands.add_parser("reset", help="stop, then delete all PoC state").set_defaults(run=_reset)
     return parser
@@ -77,6 +79,16 @@ def _scenario(layout: Layout, args: argparse.Namespace) -> int:
     if "revoked" in names:
         print("the invoice agent is now revoked; run reset and setup to start again")
     return 0 if all(o.passed for o in outcomes) else 1
+
+
+def _audit(layout: Layout, args: argparse.Namespace) -> int:
+    """Handle ``audit``; exit 1 if either ledger has problems."""
+    reports = {side.name: audit_side(layout, side) for side in layout.sides}
+    for name, report in reports.items():
+        print(f"{name}: {summary(report)}")
+        for finding in report.problems:
+            print(f"  {finding.code.value} at {finding.where}")
+    return 0 if all(r.clean for r in reports.values()) else 1
 
 
 def _stop(layout: Layout, args: argparse.Namespace) -> int:
