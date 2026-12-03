@@ -64,9 +64,21 @@ trust_root = "ans-root.pem"
 [peers]                                       # agent host = peer public_url
 "assistant.example.org" = "https://assistant.example.org"
 
-[ledger]                                      # optional timings, in ms
-ack_delay_ms = 500
+[ledger]                                      # optional protocol timings, in ms
+n_seal = 64                                   # seal a block after this many entries
+t_seal_ms = 5000                              # or once the oldest open entry is this old
+ack_delay_ms = 500                            # then send an ack-only if no reply carried it
+reorder_window_ms = 1000                      # then report a gap as missing
+resend_interval_ms = 5000                     # resend an unreceipted message this often
+ack_deadline_ms = 120000                      # then log TIMEOUT and abandon it
+
+[timing]                                      # optional sidecar timings, in ms
+http_timeout_ms = 120000                      # longest wait for any HTTP answer
+peer_recheck_ms = 60000                       # verify a cached peer again after this long
+tick_ms = 100                                 # run the timers this often
 ```
+
+The values above are the defaults. They are guesses, not measurements.
 
 Relative paths start at the folder of the config file.
 

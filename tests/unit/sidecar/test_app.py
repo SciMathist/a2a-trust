@@ -14,7 +14,12 @@ from support.sidecars import PORTS, Pair, rpc, side_config
 
 from a2a_trust.identity.status import StaticStatusClient
 from a2a_trust.ledger.records import EntryKind
-from a2a_trust.sidecar.app import build, local_server_config, public_server_config
+from a2a_trust.sidecar.app import (
+    build,
+    local_server_config,
+    make_http_client,
+    public_server_config,
+)
 from a2a_trust.sidecar.config import ConfigError
 
 pytestmark = pytest.mark.anyio
@@ -88,3 +93,15 @@ def test_public_listener_is_plain_without_tls_files(tmp_path: Path) -> None:
     config = side_config(A, "alpha", "beta", tmp_path)
 
     assert public_server_config(config, Starlette()).ssl_certfile is None
+
+
+async def test_http_timeout_comes_from_the_config(tmp_path: Path) -> None:
+    """``http_timeout_ms`` sets the client's timeout, with or without an outbound proxy."""
+    base = side_config(A, "alpha", "beta", tmp_path)
+    timing = replace(base.timing, http_timeout_ms=300_000)
+    for config in (
+        replace(base, timing=timing),
+        replace(base, timing=timing, outbound_proxy="http://127.0.0.1:7000"),
+    ):
+        async with make_http_client(config) as http:
+            assert http.timeout.read == 300.0

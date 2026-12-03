@@ -41,8 +41,6 @@ from .public import CERT_PATH, LEDGER_PATH, create_public_app
 from .transport import OriginatingProxyTransport
 
 LOG_FILE = "ledger.jsonl"
-TICK_SECONDS = 0.1
-HTTP_TIMEOUT_SECONDS = 120.0
 
 
 @dataclass(frozen=True)
@@ -69,11 +67,13 @@ def make_http_client(config: SidecarConfig) -> httpx.AsyncClient:
     """
     if config.outbound_proxy is not None:
         transport = OriginatingProxyTransport(httpx.AsyncHTTPTransport(), config.outbound_proxy)
-        return httpx.AsyncClient(transport=transport, timeout=HTTP_TIMEOUT_SECONDS, trust_env=False)
+        return httpx.AsyncClient(
+            transport=transport, timeout=config.timing.http_timeout_ms / 1000, trust_env=False
+        )
     context = ssl.create_default_context()
     if config.tls_ca_file is not None:
         context.load_verify_locations(cafile=str(config.tls_ca_file))
-    return httpx.AsyncClient(verify=context, timeout=HTTP_TIMEOUT_SECONDS)
+    return httpx.AsyncClient(verify=context, timeout=config.timing.http_timeout_ms / 1000)
 
 
 def public_server_config(config: SidecarConfig, app: Starlette) -> uvicorn.Config:
@@ -107,7 +107,9 @@ def build(
     key, chain_pem, trust = _load_identity(config)
     agent_ids = CardAgentIds()
     status = status or TransparencyLogStatusClient(http, config.tl_url, agent_ids)
-    directory = PeerDirectory(http, config.peers, trust, status, agent_ids, clock)
+    directory = PeerDirectory(
+        http, config.peers, trust, status, agent_ids, clock, config.timing.peer_recheck_ms
+    )
     config.ledger_dir.mkdir(parents=True, exist_ok=True)
     store = FileLogStore(config.ledger_dir / LOG_FILE)
     fingerprint = _own_fingerprint(key, chain_pem, trust, config, clock)
@@ -138,12 +140,16 @@ async def serve(config: SidecarConfig) -> None:
         public = uvicorn.Server(public_server_config(config, sidecar.public_app))
         local = uvicorn.Server(local_server_config(config, sidecar.local_app))
         try:
-            await asyncio.gather(public.serve(), local.serve(), run_timers(sidecar.node))
+            await asyncio.gather(
+                public.serve(),
+                local.serve(),
+                run_timers(sidecar.node, config.timing.tick_ms / 1000),
+            )
         finally:
             sidecar.store.close()
 
 
-async def run_timers(node: Node, interval: float = TICK_SECONDS) -> None:
+async def run_timers(node: Node, interval: float) -> None:
     """Call ``node.tick`` every ``interval`` seconds, forever."""
     while True:
         await node.tick()

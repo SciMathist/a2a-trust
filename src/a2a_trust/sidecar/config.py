@@ -44,6 +44,7 @@ _TOP_KEYS = frozenset(
         "identity",
         "peers",
         "ledger",
+        "timing",
     }
 )
 _IDENTITY_KEYS_ORDER = ("key", "chain", "trust_root")
@@ -52,6 +53,28 @@ _IDENTITY_KEYS = frozenset(_IDENTITY_KEYS_ORDER)
 
 class ConfigError(ValueError):
     """Raised when the sidecar configuration is invalid."""
+
+
+@dataclass(frozen=True)
+class SidecarTimings:
+    """Sidecar timing outside the ledger protocol, in whole milliseconds."""
+
+    http_timeout_ms: int = 120_000
+    """Longest wait for any HTTP answer, including a slow agent's reply."""
+    peer_recheck_ms: int = 60_000
+    """Verify a cached peer's card, certificate and ANS status again after this long."""
+    tick_ms: int = 100
+    """Run the ledger timers this often."""
+
+    def __post_init__(self) -> None:
+        """Require positive integers.
+
+        Raises:
+            ValueError: If a value is out of range.
+        """
+        values = (self.http_timeout_ms, self.peer_recheck_ms, self.tick_ms)
+        if any(not isinstance(v, int) or isinstance(v, bool) or v < 1 for v in values):
+            raise ValueError("timings must be positive integers")
 
 
 @dataclass(frozen=True)
@@ -92,6 +115,7 @@ class SidecarConfig:
     peers: Mapping[str, str]
     """Peer agent host to the base URL of that peer's sidecar."""
     ledger: LedgerSettings
+    timing: SidecarTimings
 
 
 def load_config(path: Path) -> SidecarConfig:
@@ -144,6 +168,7 @@ def parse_config(data: Mapping[str, Any], base_dir: Path) -> SidecarConfig:
         identity=IdentityFiles(*(base_dir / _get(identity, k, str) for k in _IDENTITY_KEYS_ORDER)),
         peers=_peers(_table(data, "peers"), insecure),
         ledger=_ledger(_table(data, "ledger", required=False)),
+        timing=_timing(_table(data, "timing", required=False)),
     )
 
 
@@ -231,3 +256,12 @@ def _ledger(table: Mapping[str, Any]) -> LedgerSettings:
         return LedgerSettings(**table)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"bad ledger settings: {exc}") from exc
+
+
+def _timing(table: Mapping[str, Any]) -> SidecarTimings:
+    """Build the sidecar timings from the optional ``[timing]`` table."""
+    _only(table, frozenset(f.name for f in fields(SidecarTimings)), "timing")
+    try:
+        return SidecarTimings(**table)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"bad timing settings: {exc}") from exc

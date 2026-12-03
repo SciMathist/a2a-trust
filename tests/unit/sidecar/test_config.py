@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from a2a_trust.ledger.settings import LedgerSettings
-from a2a_trust.sidecar.config import ConfigError, load_config, parse_config
+from a2a_trust.sidecar.config import ConfigError, SidecarTimings, load_config, parse_config
 
 BASE = Path("/etc/sidecar")
 TOML = """
@@ -29,6 +29,9 @@ trust_root = "root-cert.pem"
 
 [ledger]
 ack_delay_ms = 250
+
+[timing]
+http_timeout_ms = 300000
 """
 
 
@@ -61,6 +64,7 @@ def test_load_a_full_file(tmp_path: Path) -> None:
     assert config.identity.chain == tmp_path / "identity-chain.pem"
     assert config.ledger_dir == tmp_path / "ledger"
     assert config.ledger == LedgerSettings(ack_delay_ms=250)
+    assert config.timing == SidecarTimings(http_timeout_ms=300_000)
     assert config.peers == {"assistant.agents.example": "https://assistant.example.org"}
     assert (config.tls_ca_file, config.tls_cert, config.tls_key) == (None, None, None)
     assert config.outbound_proxy is None
@@ -126,6 +130,8 @@ def test_plain_http_to_another_machine_can_be_allowed() -> None:
         {"tl_url": "ftp://ans.example.org"},
         {"ledger": {"ack_delay_ms": 0}},
         {"ledger": {"bogus": 1}},
+        {"timing": {"tick_ms": 0}},
+        {"timing": {"http_timeout_s": 5}},
         {"identity": {"key": "k.pem", "chain": "c.pem"}},
         {"publc_url": "https://typo.example.org"},
         {"tls_cert": "cert.pem"},
@@ -146,3 +152,8 @@ def test_missing_setting_is_refused() -> None:
 
     with pytest.raises(ConfigError, match="public_url"):
         parse_config(data, BASE)
+
+
+def test_timings_default_when_the_table_is_absent() -> None:
+    """Without a ``[timing]`` table the defaults apply."""
+    assert parse_config(_valid(), BASE).timing == SidecarTimings()
