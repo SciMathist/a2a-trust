@@ -50,14 +50,24 @@ JSON = "application/json"
 log = logging.getLogger(__name__)
 
 
-class Refused(Exception):
-    """A request the sidecar will not serve. ``reason`` contains no payload data."""
+RECEIPT_UNDELIVERED = "receipt_undelivered"
+"""Refusal code: an ``immediate`` receipt could not be delivered, so the receiver did not act.
 
-    def __init__(self, status: int, reason: str) -> None:
-        """Keep the HTTP status and the reason."""
+The request stays failed: a resend of the same message is receipted but never acted on.
+The sender's agent decides whether to send a new request.
+"""
+REFUSED = "refused"
+
+
+class Refused(Exception):
+    """A request the sidecar will not serve. ``reason`` and ``code`` contain no payload data."""
+
+    def __init__(self, status: int, reason: str, code: str = REFUSED) -> None:
+        """Keep the HTTP status, the reason and a stable code."""
         super().__init__(reason)
         self.status = status
         self.reason = reason
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -175,7 +185,7 @@ class Node:
         peer = await self._peer(env.sender, env.sender_cert)
         received = self._receive(env, body, peer)
         if received.ack_now and not await self._send_ack(peer):
-            raise Refused(503, "receipt could not be delivered")
+            raise Refused(503, "receipt could not be delivered", RECEIPT_UNDELIVERED)
         if not received.deliver:
             raise Refused(409, "duplicate message")
         answer = await self._call_agent(body)
@@ -306,7 +316,7 @@ class Node:
             raise Refused(502, "peer reply too large")
         header = response.headers.get(HEADER_NAME)
         if header is None:
-            raise Refused(502, f"peer refused the request ({response.status_code})")
+            raise _peer_refusal(response)
         env = decode_envelope(header, EnvelopeKind.MSG)
         if env.sender != peer.identity.ans_name:
             raise Refused(502, "reply from another agent")
@@ -368,3 +378,16 @@ class Node:
         task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+
+def _peer_refusal(response: httpx.Response) -> Refused:
+    """Turn a peer's unsigned refusal into our own; only known codes pass, never peer text."""
+    try:
+        code = response.json().get("code")
+    except (ValueError, AttributeError):
+        code = None
+    if response.status_code == 503 and code == RECEIPT_UNDELIVERED:
+        return Refused(
+            503, "receipt could not be delivered; the peer did not act", RECEIPT_UNDELIVERED
+        )
+    return Refused(502, f"peer refused the request ({response.status_code})")

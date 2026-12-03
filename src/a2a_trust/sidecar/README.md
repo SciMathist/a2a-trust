@@ -98,6 +98,8 @@ TLS is optional at both ends. You choose the setup for your deployment.
 - An answer from a peer without a valid envelope is not given to the agent.
 - Streaming is refused. The published cards say `streaming: false`.
 - To ask the peer for a receipt before it acts, send the header `A2A-Trust-Ack-Policy: immediate`.
+- If that receipt cannot be delivered, the peer does not act. The request stays failed: a resend is receipted but never acted on. The agent gets the error `receipt_undelivered` and decides whether to send a new request.
+- A refused agent request gets a JSON-RPC error (code -32050). `data.code` is a stable code. Peer error text never reaches the agent.
 - Payloads, keys and secrets are never logged.
 - Every call runs on one event loop. `Session` is not thread-safe.
 
@@ -105,5 +107,4 @@ TLS is optional at both ends. You choose the setup for your deployment.
 
 - Both sides must accept incoming connections, also a side that only sends requests.
 - A resent message that gets a late reply is logged and receipted. The agent does not get that reply.
-- An `immediate` receipt that cannot be delivered stops the request. The message stays logged as received, so a resend is a duplicate and does not reach the agent.
 - Each log write calls fsync on the event loop. This blocks other requests for that time.

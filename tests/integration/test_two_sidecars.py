@@ -231,5 +231,5 @@ async def test_revoked_peer_is_refused_after_the_recheck(world: World) -> None:
 
     response = await world.send("after")
 
-    assert response.status_code == 502
+    assert "peer failed verification" in response.json()["error"]["message"]
     assert len(world.beta.agent.calls) == 1
