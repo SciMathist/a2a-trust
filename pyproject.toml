@@ -49,4 +49,4 @@ select = ["E", "F", "W", "I", "B", "UP", "D"]
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["a2a_trust", "mock_ans", "agent", "invoice_specialist"]
+known-first-party = ["a2a_trust", "mock_ans", "agent", "invoice_specialist", "demo"]
