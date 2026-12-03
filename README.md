@@ -14,7 +14,21 @@ itself needs no code changes:
 - **Audit.** An auditor checks a log against the signed envelopes its peers hold, so a
   changed, deleted or rewritten log is caught, even if it was re-signed with the real key.
 
-It is declared as an A2A extension: [`spec/a2a-trust-extension-v1.md`](spec/a2a-trust-extension-v1.md).
+## Extension URI
+
+a2a-trust is an A2A extension. Its URI is:
+
+```
+https://scimathist.github.io/a2a-trust/ext/v1
+```
+
+- **Spec.** The URI serves the spec. The source is
+  [`spec/a2a-trust-extension-v1.md`](spec/a2a-trust-extension-v1.md).
+- **Agent card.** The sidecar adds the extension entry to `capabilities.extensions`
+  of your agent's card. You do not edit the card.
+- **Requests.** The sidecar sends the URI in the `A2A-Extensions` header.
+- **Versions.** The `v1` URI identifies one version. A change that breaks peers gets
+  a new URI, such as `.../ext/v2`.
 
 > **Status: proof of concept.** Identity uses a mock ANS (`mock_ans`) that issues
 > ANS-2 style certificates. It is for development only. Swapping in the official ANS is
