@@ -6,6 +6,8 @@ requires-python = ">=3.11,<3.12"
 dependencies = [
     "cryptography>=50.0.2,<51",
     "httpx>=0.28.1,<0.29",
+    "starlette>=1.10.0,<2",
+    "uvicorn>=0.55.0,<0.56",
 ]
 
 [project.scripts]
@@ -17,12 +19,8 @@ poc = [
     "litellm>=1.109.1,<2",
     "python-dotenv>=1.2.4,<2",
 ]
-mock-ans = [
-    "starlette>=1.10.0,<2",
-    "uvicorn>=0.55.0,<0.56",
-]
 dev = [
-    "a2a-trust[poc,mock-ans]",
+    "a2a-trust[poc]",
     "pytest>=9.2.0,<10",
     "ruff>=0.17.6,<0.18",
 ]
