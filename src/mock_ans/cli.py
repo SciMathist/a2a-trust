@@ -148,8 +148,8 @@ def _run_init(args: argparse.Namespace) -> None:
 
 
 def _run_serve(args: argparse.Namespace) -> None:
-    """Handle ``serve``; listen on localhost only."""
-    uvicorn.run(load_app(args.dir), host=LISTEN_HOST, port=args.port, log_level="info")
+    """Handle ``serve``; listen on localhost unless ``--host`` says otherwise."""
+    uvicorn.run(load_app(args.dir), host=args.host, port=args.port, log_level="info")
 
 
 def _run_register(args: argparse.Namespace) -> None:
@@ -209,8 +209,13 @@ def _parser() -> argparse.ArgumentParser:
     init_cmd = commands.add_parser("init", help="create the root CA and an API key")
     init_cmd.set_defaults(run=_run_init)
 
-    serve = commands.add_parser("serve", help=f"serve the RA and TL on {LISTEN_HOST}")
+    serve = commands.add_parser("serve", help="serve the RA and TL")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
+    serve.add_argument(
+        "--host",
+        default=LISTEN_HOST,
+        help=f"address to listen on (default {LISTEN_HOST}); dev only, never expose it",
+    )
     serve.set_defaults(run=_run_serve)
 
     url = f"http://{LISTEN_HOST}:{DEFAULT_PORT}"

@@ -1,6 +1,7 @@
 """Test the mock ANS command line against the in-process app."""
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from cryptography import x509
@@ -110,3 +111,16 @@ def test_register_rejects_bad_ans_name_before_any_request(
 
     assert code == 1
     assert "not a valid ANSName" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("extra", "host"), [([], "127.0.0.1"), (["--host", "0.0.0.0"], "0.0.0.0")])
+def test_serve_listens_on_localhost_unless_told_otherwise(
+    tmp_path: Path, extra: list[str], host: str
+) -> None:
+    """``serve`` binds 127.0.0.1 by default; ``--host`` changes it for a second machine."""
+    main(["--dir", str(tmp_path), "init"])
+
+    with patch("mock_ans.cli.uvicorn.run") as run:
+        main(["--dir", str(tmp_path), "serve", *extra])
+
+    assert run.call_args.kwargs["host"] == host
