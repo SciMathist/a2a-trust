@@ -17,7 +17,7 @@ from a2a_trust.identity.names import ANSName
 from mock_ans.ca import CERT_FILE
 from mock_ans.cli import AGENT_ID_FILE, API_KEY_FILE, init, load_app, register_agent, save_agent
 
-from .layout import Layout, SideSpec
+from .layout import PLAIN_HOST, ROGUE_HOST, Layout, SideSpec
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,12 @@ def setup(layout: Layout, addresses: Addresses | None = None) -> None:
 
 
 def write_config(layout: Layout, side: SideSpec, addresses: Addresses) -> None:
-    """Write the sidecar config of ``side``; it knows only the other side as a peer."""
+    """Write the sidecar config of ``side``.
+
+    Each side knows the other as a peer. The root side also lists the plain agent and
+    the rogue server, so the scenarios can show both being refused. Peers are
+    checked again every 5 seconds, so a revocation shows quickly in the demo.
+    """
     identity = layout.identity_dir(side)
     peer = layout.peer_of(side)
     lines = {
@@ -78,9 +83,16 @@ def write_config(layout: Layout, side: SideSpec, addresses: Addresses) -> None:
     text += f"trust_root = {_toml((layout.ans_dir / CERT_FILE).as_posix())}\n"
     text += "\n[peers]\n"
     text += f"{_toml(peer.host)} = {_toml(addresses.public_urls[peer.name])}\n"
+    if side.name == layout.root.name:
+        text += f"{_toml(PLAIN_HOST)} = {_toml(f'http://127.0.0.1:{layout.plain_agent_port}')}\n"
+        text += f"{_toml(ROGUE_HOST)} = {_toml(f'http://127.0.0.1:{layout.rogue_port}')}\n"
+    text += f"\n[timing]\npeer_recheck_ms = {PEER_RECHECK_MS}\n"
     path = layout.config_path(side)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+PEER_RECHECK_MS = 5_000
 
 
 def _toml(value: object) -> str:

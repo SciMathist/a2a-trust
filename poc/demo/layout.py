@@ -14,6 +14,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ANS_PORT = 8900
 PLAIN_AGENT_PORT = 8002
+ROGUE_PORT = 8003
+PLAIN_HOST = "plain.agents.example"
+ROGUE_HOST = "rogue.agents.example"
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,11 @@ class Layout:
     def plain_agent_port(self) -> int:
         """Return the port of the agent that runs without a sidecar."""
         return PLAIN_AGENT_PORT + self.port_offset
+
+    @property
+    def rogue_port(self) -> int:
+        """Return the port of the rogue server whose certificate no one trusts."""
+        return ROGUE_PORT + self.port_offset
 
     @property
     def ans_dir(self) -> Path:

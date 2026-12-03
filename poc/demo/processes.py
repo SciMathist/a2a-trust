@@ -82,6 +82,16 @@ def plan(layout: Layout, model: str) -> list[Process]:
                 "INVOICE_SPECIALIST_AGENT_CARD_URL": card_url,
             },
         ),
+        Process(
+            "plain-agent",
+            [*uvicorn, "--port", str(layout.plain_agent_port), "plain_agent.server:app"],
+            layout.plain_agent_port,
+            {
+                **model_env,
+                "PLAIN_AGENT_A2A_HOST": "127.0.0.1",
+                "PLAIN_AGENT_A2A_PORT": str(layout.plain_agent_port),
+            },
+        ),
         *(
             Process(
                 f"{side.name}-sidecar",
