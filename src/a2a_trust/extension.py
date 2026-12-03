@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from a2a_trust.identity.names import ANSName, InvalidANSNameError
 
-EXTENSION_URI = "https://a2a-trust.example/ext/v1"
+EXTENSION_URI = "https://scimathist.github.io/a2a-trust/ext/v1"
 EXTENSIONS_HEADER = "A2A-Extensions"
 JSONRPC = "JSONRPC"
 MAX_URL_LENGTH = 2048
