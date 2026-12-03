@@ -11,6 +11,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 from collections.abc import Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -46,6 +47,9 @@ STREAMING_METHODS = frozenset(
     {"SendStreamingMessage", "SubscribeToTask", "message/stream", "tasks/resubscribe"}
 )
 JSON = "application/json"
+VERSION_HEADER = "A2A-Version"
+"""The A2A protocol version header; A2A 1.x servers read a request without it as 0.3."""
+_VERSION_RE = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}", re.ASCII)
 
 log = logging.getLogger(__name__)
 
@@ -170,8 +174,17 @@ class Node:
         """Return this agent's identity certificate chain as PEM."""
         return self._id.chain_pem
 
-    async def inbound(self, header: str | None, extensions: Iterable[str], body: bytes) -> Reply:
+    async def inbound(
+        self,
+        header: str | None,
+        extensions: Iterable[str],
+        body: bytes,
+        version: str | None = None,
+    ) -> Reply:
         """Check, log and forward a peer's request to the agent, and sign the agent's reply.
+
+        ``version`` is the request's ``A2A-Version`` header; a well-formed value is
+        passed on to the agent.
 
         Raises:
             Refused: If any check fails; the payload then never reaches the agent.
@@ -188,7 +201,7 @@ class Node:
             raise Refused(503, "receipt could not be delivered", RECEIPT_UNDELIVERED)
         if not received.deliver:
             raise Refused(409, "duplicate message")
-        answer = await self._call_agent(body)
+        answer = await self._call_agent(body, a2a_version(version))
         try:
             reply = self._session.send(env.sender, conv, answer.content)
         except WindowFullError:
@@ -234,8 +247,13 @@ class Node:
             card["url"] = url
         return card
 
-    async def outbound(self, host: str, body: bytes, immediate: bool) -> Reply:
+    async def outbound(
+        self, host: str, body: bytes, immediate: bool, version: str | None = None
+    ) -> Reply:
         """Log and send the agent's request to a peer, and check and log the peer's reply.
+
+        ``version`` is the agent's ``A2A-Version`` header. If it is missing or
+        malformed, the peer card's protocol version is sent instead.
 
         Raises:
             Refused: If the peer fails verification, cannot be reached, or its reply fails a check.
@@ -247,7 +265,8 @@ class Node:
             env = self._session.send(peer.identity.ans_name, conv, body, policy)
         except WindowFullError:
             raise Refused(503, "too many unreceipted messages to this peer") from None
-        response = await self._post(peer.base_url, env, body)
+        version = a2a_version(version) or card_version(peer.card)
+        response = await self._post(peer.base_url, env, body, version)
         if response is None:
             raise Refused(504, "peer unreachable; the message will be resent")
         received = await self._accept_reply(peer, response)
@@ -329,19 +348,21 @@ class Node:
             await self._send_ack(checked)
         return received
 
-    async def _call_agent(self, body: bytes) -> httpx.Response:
+    async def _call_agent(self, body: bytes, version: str | None) -> httpx.Response:
         """Give a checked payload to the agent and return its answer."""
+        headers = {"content-type": JSON, **_version_header(version)}
         try:
-            return await self._http.post(
-                self._agent_url, content=body, headers={"content-type": JSON}
-            )
+            return await self._http.post(self._agent_url, content=body, headers=headers)
         except httpx.HTTPError:
             raise Refused(502, "agent unreachable") from None
 
-    async def _post(self, url: str, env: Envelope, body: bytes) -> httpx.Response | None:
+    async def _post(
+        self, url: str, env: Envelope, body: bytes, version: str | None = None
+    ) -> httpx.Response | None:
         """POST a signed request to a peer; return None if it cannot be reached."""
+        headers = {**self._headers(env), **_version_header(version)}
         try:
-            return await self._http.post(url, content=body, headers=self._headers(env))
+            return await self._http.post(url, content=body, headers=headers)
         except httpx.HTTPError:
             log.info("peer %s unreachable", env.receiver)
             return None
@@ -367,7 +388,8 @@ class Node:
         """Transmit a message again; log a late reply but do not deliver it."""
         try:
             peer = await self._verified(name.agent_host)
-            response = await self._post(peer.base_url, out.envelope, out.payload)
+            version = card_version(peer.card)
+            response = await self._post(peer.base_url, out.envelope, out.payload, version)
             if response is not None:
                 await self._accept_reply(peer, response)
         except Refused as exc:
@@ -378,6 +400,27 @@ class Node:
         task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+
+def a2a_version(value: object) -> str | None:
+    """Return ``value`` if it is a well-formed A2A version such as ``1.0``, else None.
+
+    The header is not signed, so only this narrow form is passed on.
+    """
+    return value if isinstance(value, str) and _VERSION_RE.fullmatch(value) else None
+
+
+def card_version(card: Mapping[str, Any]) -> str | None:
+    """Return the protocol version of a card's first JSON-RPC interface, if well-formed."""
+    for interface in card.get("supportedInterfaces") or []:
+        if isinstance(interface, Mapping) and interface.get("protocolBinding") == "JSONRPC":
+            return a2a_version(interface.get("protocolVersion"))
+    return None
+
+
+def _version_header(version: str | None) -> dict[str, str]:
+    """Return the ``A2A-Version`` header for ``version``, or no header."""
+    return {VERSION_HEADER: version} if version else {}
 
 
 def _peer_refusal(response: httpx.Response) -> Refused:

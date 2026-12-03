@@ -53,6 +53,8 @@ class StubAgent:
     name: str
     port: int
     calls: list[bytes] = field(default_factory=list)
+    versions: list[str | None] = field(default_factory=list)
+    """The ``A2A-Version`` header of each call, or None."""
 
     def app(self) -> Starlette:
         """Return the stub's ASGI app."""
@@ -77,6 +79,7 @@ class StubAgent:
             """Answer a JSON-RPC request."""
             body = await request.body()
             self.calls.append(body)
+            self.versions.append(request.headers.get("A2A-Version"))
             text = json.loads(body)["params"]["message"]["parts"][0]["text"]
             return JSONResponse({"jsonrpc": "2.0", "id": 1, "result": f"{self.name}: {text}"})
 

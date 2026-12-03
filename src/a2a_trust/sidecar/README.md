@@ -109,6 +109,7 @@ TLS is optional at both ends. You choose the setup for your deployment.
 - The agent sees only payloads whose envelope passed every check and was logged.
 - An answer from a peer without a valid envelope is not given to the agent.
 - Streaming is refused. The published cards say `streaming: false`.
+- The `A2A-Version` header passes through if it has the form `1.0`. A resend uses the version in the peer card.
 - To ask the peer for a receipt before it acts, send the header `A2A-Trust-Ack-Policy: immediate`.
 - If that receipt cannot be delivered, the peer does not act. The request stays failed: a resend is receipted but never acted on. The agent gets the error `receipt_undelivered` and decides whether to send a new request.
 - A refused agent request gets a JSON-RPC error (code -32050). `data.code` is a stable code. Peer error text never reaches the agent.

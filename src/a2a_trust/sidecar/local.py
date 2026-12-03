@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from .http import jsonrpc_error, read_body, refusing, request_id, to_response
-from .node import ACK_POLICY_HEADER, Node, Refused
+from .node import ACK_POLICY_HEADER, VERSION_HEADER, Node, Refused
 
 
 def create_local_app(node: Node) -> Starlette:
@@ -39,7 +39,9 @@ def create_local_app(node: Node) -> Starlette:
         except Refused as exc:
             return jsonrpc_error(None, exc)
         try:
-            reply = await node.outbound(request.path_params["host"], body, immediate)
+            reply = await node.outbound(
+                request.path_params["host"], body, immediate, request.headers.get(VERSION_HEADER)
+            )
         except Refused as exc:
             return jsonrpc_error(request_id(body), exc)
         return to_response(reply)

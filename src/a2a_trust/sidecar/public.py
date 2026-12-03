@@ -21,7 +21,7 @@ from a2a_trust.extension import EXTENSIONS_HEADER
 from a2a_trust.ledger.codec import HEADER_NAME
 
 from .http import read_body, refusing, to_response
-from .node import Node
+from .node import VERSION_HEADER, Node
 from .peers import CARD_PATH
 
 CERT_PATH = "/a2a-trust/cert.pem"
@@ -50,6 +50,7 @@ def create_public_app(node: Node) -> Starlette:
             request.headers.get(HEADER_NAME),
             request.headers.getlist(EXTENSIONS_HEADER),
             await read_body(request),
+            request.headers.get(VERSION_HEADER),
         )
         return to_response(reply)
 

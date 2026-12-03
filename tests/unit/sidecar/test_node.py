@@ -250,3 +250,30 @@ async def test_peer_refusal_text_never_reaches_the_agent(pair: Pair) -> None:
 
     assert error["message"] == "peer refused the request (400)"
     assert error["data"]["code"] == "refused"
+
+
+@pytest.mark.parametrize(
+    ("sent", "seen"),
+    [({"A2A-Version": "1.0"}, "1.0"), ({}, "1.0"), ({"A2A-Version": "1.0, evil"}, "1.0")],
+)
+async def test_a2a_version_reaches_the_peer_agent(
+    pair: Pair, sent: dict[str, str], seen: str
+) -> None:
+    """The agent's version header is passed on; if missing or malformed, the card's is sent."""
+    response = await pair.send(rpc(), **sent)
+
+    assert response.status_code == 200
+    assert pair.beta.agent.versions == [seen]
+
+
+async def test_resend_carries_the_card_version(pair: Pair) -> None:
+    """A resend has no agent request to copy from, so it uses the peer card's version."""
+    await pair.beta_goes_down()
+    await pair.send(rpc(), **{"A2A-Version": "1.0"})
+    pair.router.down.clear()
+
+    pair.clock.advance(5_000)
+    await pair.alpha.sidecar.node.tick()
+    await pair.alpha.sidecar.node.drain()
+
+    assert pair.beta.agent.versions == ["1.0"]

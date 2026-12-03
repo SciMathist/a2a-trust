@@ -229,7 +229,8 @@ The receiving sidecar MUST, in this order, and before anything is logged:
    verified peer, that `sig` verifies, and that `payload_hash` matches the body;
 6. check `seq` (8.4).
 
-Then it logs the message (RECV), fsyncs, and passes the body to its agent. It logs
+Then it logs the message (RECV), fsyncs, and passes the body to its agent, with the
+request's `A2A-Version` header if it has the form `major.minor`. It logs
 the agent's answer as a new message (SEND) with an envelope that carries the
 receipt, and only then returns it.
 
@@ -241,6 +242,12 @@ The sending sidecar logs the message (SEND) and fsyncs before the request leaves
 It checks the reply's envelope as in 8.1 steps 2, 4 and 5 (the sender MUST be the
 peer it called), logs it (RECV), and only then gives the reply to its agent. A
 reply without a valid envelope MUST NOT reach the agent.
+
+The request carries the agent's `A2A-Version` header. If the agent sent none, or a
+malformed one, and for every resend, the sidecar sends the `protocolVersion` of the
+peer card's JSON-RPC interface. A2A 1.x servers read a request without this header
+as version 0.3. The header is not signed: a forged value can only make the agent
+refuse the request.
 
 At most 32 messages to one peer may wait for a receipt. A sender MUST NOT send
 more until receipts arrive.
