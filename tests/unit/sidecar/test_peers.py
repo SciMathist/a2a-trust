@@ -24,12 +24,6 @@ ACTIVE = StaticStatusClient({B.fingerprint: LifecycleStatus.ACTIVE})
 pytestmark = pytest.mark.anyio
 
 
-@pytest.fixture
-def anyio_backend() -> str:
-    """Run the async tests on asyncio only."""
-    return "asyncio"
-
-
 def _server(
     card: Any = CARD, cert: bytes = B.identity.certificate.public_bytes(Encoding.PEM)
 ) -> Callable[[httpx.Request], httpx.Response]:

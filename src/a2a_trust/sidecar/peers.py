@@ -18,6 +18,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -59,6 +60,8 @@ class Peer:
     params: TrustParams
     identity: VerifiedIdentity
     checked_ms: int
+    card: Mapping[str, Any]
+    """The peer's card as it published it; untrusted apart from the checked params."""
 
 
 class CardAgentIds:
@@ -142,9 +145,8 @@ class PeerDirectory:
         """Run every check on ``host`` and return the verified peer."""
         base_url = self.base_url(host)
         try:
-            params = read_params(
-                json.loads(await self._fetch(base_url + CARD_PATH, MAX_CARD_BYTES))
-            )
+            card = json.loads(await self._fetch(base_url + CARD_PATH, MAX_CARD_BYTES))
+            params = read_params(card)
         except (ValueError, ExtensionError) as exc:
             raise PeerRejectedError("card is invalid") from exc
         if params.ans_name.agent_host != host:
@@ -159,7 +161,7 @@ class PeerDirectory:
             await require_active(self._status, identity)
         except CertificateRejectedError as exc:
             raise PeerRejectedError(f"status check failed: {exc.reason.value}") from exc
-        return Peer(host, base_url, params, identity, self._clock())
+        return Peer(host, base_url, params, identity, self._clock(), card)
 
     async def _identity(self, params: TrustParams) -> VerifiedIdentity:
         """Fetch and verify the certificate the card points to."""

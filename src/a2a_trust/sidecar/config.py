@@ -2,6 +2,13 @@
 
 Relative paths resolve against the directory of the config file. Plain ``http://``
 URLs are allowed only for loopback hosts, unless ``allow_insecure_http`` is true.
+
+TLS is optional at both ends, so a deployment can choose:
+
+- ``tls_cert`` and ``tls_key``: the sidecar serves HTTPS itself. Without them,
+  it serves plain HTTP, for localhost or behind a TLS-terminating proxy.
+- ``outbound_proxy``: a TLS-originating proxy makes the HTTPS connections.
+  Without it, the sidecar makes them itself and checks the server certificate.
 """
 
 from __future__ import annotations
@@ -30,6 +37,9 @@ _TOP_KEYS = frozenset(
         "ledger_dir",
         "tl_url",
         "tls_ca_file",
+        "tls_cert",
+        "tls_key",
+        "outbound_proxy",
         "allow_insecure_http",
         "identity",
         "peers",
@@ -70,6 +80,13 @@ class SidecarConfig:
     ledger_dir: Path
     tl_url: str
     tls_ca_file: Path | None
+    """A private CA to trust in addition to the system CAs."""
+    tls_cert: Path | None
+    """Serve the public listener over HTTPS with this certificate chain."""
+    tls_key: Path | None
+    """The private key for ``tls_cert``."""
+    outbound_proxy: str | None
+    """Send every ``https://`` call in plain HTTP to this TLS-originating proxy."""
     allow_insecure_http: bool
     identity: IdentityFiles
     peers: Mapping[str, str]
@@ -104,6 +121,11 @@ def parse_config(data: Mapping[str, Any], base_dir: Path) -> SidecarConfig:
     identity = _table(data, "identity")
     _only(identity, _IDENTITY_KEYS, "identity")
     ca_file = _get(data, "tls_ca_file", str, "")
+    tls_cert = _get(data, "tls_cert", str, "")
+    tls_key = _get(data, "tls_key", str, "")
+    if bool(tls_cert) != bool(tls_key):
+        raise ConfigError("set both tls_cert and tls_key, or neither")
+    proxy = _get(data, "outbound_proxy", str, "")
     return SidecarConfig(
         ans_name=_ans_name(_get(data, "ans_name", str)),
         agent_id=_get(data, "agent_id", str),
@@ -115,6 +137,9 @@ def parse_config(data: Mapping[str, Any], base_dir: Path) -> SidecarConfig:
         ledger_dir=base_dir / _get(data, "ledger_dir", str),
         tl_url=_url(_get(data, "tl_url", str), insecure),
         tls_ca_file=base_dir / ca_file if ca_file else None,
+        tls_cert=base_dir / tls_cert if tls_cert else None,
+        tls_key=base_dir / tls_key if tls_key else None,
+        outbound_proxy=_url(proxy, insecure) if proxy else None,
         allow_insecure_http=insecure,
         identity=IdentityFiles(*(base_dir / _get(identity, k, str) for k in _IDENTITY_KEYS_ORDER)),
         peers=_peers(_table(data, "peers"), insecure),

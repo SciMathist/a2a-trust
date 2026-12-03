@@ -62,7 +62,24 @@ def test_load_a_full_file(tmp_path: Path) -> None:
     assert config.ledger_dir == tmp_path / "ledger"
     assert config.ledger == LedgerSettings(ack_delay_ms=250)
     assert config.peers == {"assistant.agents.example": "https://assistant.example.org"}
-    assert config.tls_ca_file is None
+    assert (config.tls_ca_file, config.tls_cert, config.tls_key) == (None, None, None)
+    assert config.outbound_proxy is None
+
+
+def test_tls_and_outbound_proxy_settings() -> None:
+    """The TLS files resolve next to the config; the proxy URL is kept."""
+    data = {
+        **_valid(),
+        "tls_cert": "tls/cert.pem",
+        "tls_key": "tls/key.pem",
+        "outbound_proxy": "http://127.0.0.1:7000",
+    }
+
+    config = parse_config(data, BASE)
+
+    assert config.tls_cert == BASE / "tls/cert.pem"
+    assert config.tls_key == BASE / "tls/key.pem"
+    assert config.outbound_proxy == "http://127.0.0.1:7000"
 
 
 def test_unreadable_toml_is_a_config_error(tmp_path: Path) -> None:
@@ -111,6 +128,9 @@ def test_plain_http_to_another_machine_can_be_allowed() -> None:
         {"ledger": {"bogus": 1}},
         {"identity": {"key": "k.pem", "chain": "c.pem"}},
         {"publc_url": "https://typo.example.org"},
+        {"tls_cert": "cert.pem"},
+        {"tls_key": "key.pem"},
+        {"outbound_proxy": "http://10.0.0.9:7000"},
     ],
 )
 def test_wrong_settings_are_refused(change: dict[str, Any]) -> None:
