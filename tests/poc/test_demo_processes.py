@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import socket
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from support.poc import free_offset
 
 from a2a_trust.ledger.records import EntryKind
 from a2a_trust.ledger.store import FileLogStore
@@ -19,31 +19,10 @@ from demo.setup import setup
 INVOICE = "Invoice INV-2026-7 from Acme. Total: 120.50 EUR"
 
 
-def _free_offset() -> int:
-    """Return a port offset at which every PoC port is free on 127.0.0.1."""
-    for offset in range(20_000, 40_000, 1_000):
-        layout = Layout(Path("."), offset)
-        ports = [layout.ans_port, layout.plain_agent_port]
-        ports += [p for s in layout.sides for p in (s.agent_port, s.public_port, s.local_port)]
-        if all(_free(p) for p in ports):
-            return offset
-    raise RuntimeError("no free port range")
-
-
-def _free(port: int) -> bool:
-    """Return whether 127.0.0.1:``port`` can be bound now."""
-    with socket.socket() as s:
-        try:
-            s.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-        return True
-
-
 @pytest.fixture
 def running_poc(tmp_path: Path) -> Iterator[Layout]:
     """Set up and start the PoC with the scripted model; stop it afterwards."""
-    layout = Layout(tmp_path, _free_offset())
+    layout = Layout(tmp_path, free_offset())
     setup(layout)
     start(layout, plan(layout, "scripted"))
     try:

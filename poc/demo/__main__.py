@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from .ask import AskError, ask
 from .layout import Layout
 from .processes import ProcessError, plan, start, stop
+from .scenarios import SCENARIOS
 from .setup import setup
 
 
@@ -37,6 +38,9 @@ def _parser() -> argparse.ArgumentParser:
     question = commands.add_parser("ask", help="send text to the root agent")
     question.add_argument("text")
     question.set_defaults(run=_ask)
+    scenario = commands.add_parser("scenario", help="run one refusal scenario, or all")
+    scenario.add_argument("name", choices=[*SCENARIOS, "all"])
+    scenario.set_defaults(run=_scenario)
     commands.add_parser("stop", help="stop every PoC process").set_defaults(run=_stop)
     commands.add_parser("reset", help="stop, then delete all PoC state").set_defaults(run=_reset)
     return parser
@@ -62,6 +66,17 @@ def _ask(layout: Layout, args: argparse.Namespace) -> int:
     """Handle ``ask``."""
     print(ask(f"http://127.0.0.1:{layout.root.agent_port}/", args.text))
     return 0
+
+
+def _scenario(layout: Layout, args: argparse.Namespace) -> int:
+    """Handle ``scenario``; exit 1 if any scenario did not get its expected refusal."""
+    names = list(SCENARIOS) if args.name == "all" else [args.name]
+    outcomes = [SCENARIOS[name](layout) for name in names]
+    for outcome in outcomes:
+        print(f"{'PASS' if outcome.passed else 'FAIL'}  {outcome.name}: {outcome.detail}")
+    if "revoked" in names:
+        print("the invoice agent is now revoked; run reset and setup to start again")
+    return 0 if all(o.passed for o in outcomes) else 1
 
 
 def _stop(layout: Layout, args: argparse.Namespace) -> int:
