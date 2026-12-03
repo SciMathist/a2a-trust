@@ -8,7 +8,7 @@ from google.adk.agents.remote_a2a_agent import (
     RemoteA2aAgent,
 )
 
-from .model_provider import ModelProvider, OpenRouterModelProvider
+from .model_provider import ModelProvider, delegate_to, model_provider_from_env
 
 
 def build_agent(
@@ -47,4 +47,4 @@ def build_agent(
     )
 
 
-root_agent = build_agent(OpenRouterModelProvider())
+root_agent = build_agent(model_provider_from_env(delegate_to("invoice_specialist")))
