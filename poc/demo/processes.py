@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .layout import Layout
+from .setup import load_network
 
 POC_DIR = Path(__file__).resolve().parents[1]
 PIDS_FILE = "pids.json"
@@ -39,14 +41,23 @@ class Process:
     env: Mapping[str, str] = field(default_factory=dict)
 
 
-def plan(layout: Layout, model: str) -> list[Process]:
-    """Return the processes of the PoC, in start order."""
+SIDES = ("both", "root", "invoice")
+"""Which machine's processes to start: ``root`` also runs the mock ANS and the plain agent."""
+
+
+def plan(layout: Layout, model: str, side: str = "both") -> list[Process]:
+    """Return the processes of the PoC for ``side``, in start order.
+
+    Raises:
+        ProcessError: In the ``proxy`` TLS mode, if Caddy is not installed.
+    """
     python = sys.executable
+    network = load_network(layout)
     root, invoice = layout.root, layout.invoice
     card_url = f"http://127.0.0.1:{root.local_port}/peers/{invoice.host}{CARD_PATH}"
     model_env = {"POC_MODEL": model}
     uvicorn = [python, "-m", "uvicorn", "--app-dir", str(POC_DIR), "--host", "127.0.0.1"]
-    return [
+    processes = [
         Process(
             "mock-ans",
             [
@@ -56,6 +67,8 @@ def plan(layout: Layout, model: str) -> list[Process]:
                 "--dir",
                 str(layout.ans_dir),
                 "serve",
+                "--host",
+                network.listen,
                 "--port",
                 str(layout.ans_port),
             ],
@@ -101,6 +114,14 @@ def plan(layout: Layout, model: str) -> list[Process]:
             for side in layout.sides
         ),
     ]
+    invoice_only = {"invoice-agent", "invoice-sidecar"}
+    if side == "root":
+        processes = [p for p in processes if p.name not in invoice_only]
+    elif side == "invoice":
+        processes = [p for p in processes if p.name in invoice_only]
+    if network.tls == "proxy":
+        processes.append(_caddy(layout))
+    return processes
 
 
 def start(layout: Layout, processes: Sequence[Process], timeout_s: float = 90.0) -> None:
@@ -134,6 +155,17 @@ def stop(layout: Layout) -> list[str]:
         _end(pid)
     pids_file.unlink()
     return list(pids)
+
+
+def _caddy(layout: Layout) -> Process:
+    """Return the Caddy process that ends incoming TLS for both sidecars."""
+    caddy = shutil.which("caddy")
+    if caddy is None:
+        raise ProcessError(
+            f"the proxy mode needs Caddy on PATH; or run it yourself with {layout.caddyfile_path}"
+        )
+    args = [caddy, "run", "--config", str(layout.caddyfile_path), "--adapter", "caddyfile"]
+    return Process("caddy", args, layout.root.proxy_port)
 
 
 def _launch(run_dir: Path, process: Process) -> subprocess.Popen[bytes]:

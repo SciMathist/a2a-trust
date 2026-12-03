@@ -116,6 +116,16 @@ class Layout:
         return self.base / ".ledger" / "poc" / side.name
 
     @property
+    def network_path(self) -> Path:
+        """Return the file that records the network settings chosen at setup."""
+        return self.base / ".sidecar" / "poc" / "network.json"
+
+    @property
+    def caddyfile_path(self) -> Path:
+        """Return the Caddyfile written for the ``proxy`` TLS mode."""
+        return self.base / ".sidecar" / "poc" / "Caddyfile"
+
+    @property
     def run_dir(self) -> Path:
         """Return the folder with process ids and logs of a running PoC."""
         return self.base / ".sidecar" / "poc" / "run"

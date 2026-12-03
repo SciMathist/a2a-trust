@@ -7,6 +7,7 @@ expected refusal happened, and what the sidecar said. No scenario needs an LLM.
 from __future__ import annotations
 
 import copy
+import ssl
 import threading
 import time
 import uuid
@@ -14,6 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import uvicorn
@@ -35,6 +37,7 @@ from a2a_trust.ledger.log import EntrySpec, Ledger
 from a2a_trust.ledger.records import Entry
 from a2a_trust.ledger.settings import LedgerSettings
 from a2a_trust.ledger.store import FileLogStore, MemoryLogStore
+from a2a_trust.sidecar.config import load_config
 from mock_ans.ca import MockCA
 from mock_ans.cli import (
     AGENT_CHAIN_FILE,
@@ -99,8 +102,12 @@ def plain_caller(layout: Layout) -> Outcome:
             }
         },
     }
-    url = f"http://127.0.0.1:{layout.invoice.public_port}/"
-    response = httpx.post(url, json=body, headers={"A2A-Version": "1.0"}, timeout=30)
+    config = load_config(layout.config_path(layout.invoice))
+    verify = _tls_context(config.tls_ca_file)
+    headers = {"A2A-Version": "1.0"}
+    response = httpx.post(
+        config.public_url + "/", json=body, headers=headers, timeout=30, verify=verify
+    )
     unchanged = _entry_count(layout, "invoice") == before
     outcome = _refused("plain-caller", response, "not activated")
     return Outcome(
@@ -180,6 +187,14 @@ SCENARIOS: dict[str, Callable[[Layout], Outcome]] = {
     "revoked": revoked,
 }
 """Every scenario by name. ``revoked`` changes mock ANS for good, so it runs last."""
+
+
+def _tls_context(ca_file: Path | None) -> ssl.SSLContext:
+    """Return a TLS context that trusts the system CAs and the PoC's dev CA, if any."""
+    context = ssl.create_default_context()
+    if ca_file is not None:
+        context.load_verify_locations(cafile=str(ca_file))
+    return context
 
 
 def _ensure_exchange(layout: Layout, settle_s: float = 2.0) -> None:
